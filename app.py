@@ -833,7 +833,7 @@ def make_state(user_id: int) -> dict[str, object]:
                 FROM payments p JOIN users u ON u.id = p.user_id
                 WHERE p.round_id = ? AND p.paid = 1 AND u.role = 'player'
                   AND (
-                    p.paid_at IS NULL OR ? IS NULL
+                    p.paid_at IS NULL OR CAST(? AS TEXT) IS NULL
                     OR julianday(p.paid_at) < julianday(?)
                   )
                 """,
@@ -1034,7 +1034,7 @@ def make_state(user_id: int) -> dict[str, object]:
                         WHERE p.match_id = ? AND p.user_id != ?
                           AND u.role = 'player' AND u.is_blocked = 0
                           AND (
-                            pay.paid_at IS NULL OR ? IS NULL
+                            pay.paid_at IS NULL OR CAST(? AS TEXT) IS NULL
                             OR julianday(pay.paid_at) < julianday(?)
                           )
                         ORDER BY u.name COLLATE NOCASE

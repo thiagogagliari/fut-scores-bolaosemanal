@@ -10,10 +10,12 @@ class PostgresAdapterTests(unittest.TestCase):
         translated = app.PostgresConnection._translate_sql(
             """
             SELECT * FROM payments p
-            WHERE julianday(p.paid_at) < julianday(?)
+            WHERE CAST(? AS TEXT) IS NULL
+              AND julianday(p.paid_at) < julianday(?)
             ORDER BY p.paid_at COLLATE NOCASE
             """
         )
+        self.assertIn("CAST(%s AS TEXT) IS NULL", translated)
         self.assertIn("CAST(p.paid_at AS TIMESTAMPTZ)", translated)
         self.assertIn("CAST(%s AS TIMESTAMPTZ)", translated)
         self.assertIn("ORDER BY LOWER(p.paid_at)", translated)
