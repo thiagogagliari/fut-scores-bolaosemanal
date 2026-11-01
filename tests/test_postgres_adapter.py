@@ -15,9 +15,17 @@ class PostgresAdapterTests(unittest.TestCase):
             ORDER BY p.paid_at COLLATE NOCASE
             """
         )
+        aggregate = app.PostgresConnection._translate_sql(
+            "SELECT CAST(COALESCE(SUM(amount_cents), 0) AS BIGINT) "
+            "FROM prize_payouts"
+        )
         self.assertIn("CAST(%s AS TEXT) IS NULL", translated)
         self.assertIn("CAST(p.paid_at AS TIMESTAMPTZ)", translated)
         self.assertIn("CAST(%s AS TIMESTAMPTZ)", translated)
+        self.assertIn(
+            "CAST(COALESCE(SUM(amount_cents), 0) AS BIGINT)",
+            aggregate,
+        )
         self.assertIn("ORDER BY LOWER(p.paid_at)", translated)
 
     def test_translates_insert_ignore_and_placeholders(self):

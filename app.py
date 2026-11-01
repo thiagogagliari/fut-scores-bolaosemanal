@@ -965,7 +965,8 @@ def make_state(user_id: int) -> dict[str, object]:
                     "eligible": eligible,
                     "rank": None,
                     "paidOutCents": db.execute(
-                        "SELECT COALESCE(SUM(amount_cents), 0) FROM prize_payouts WHERE round_id = ?",
+                        "SELECT CAST(COALESCE(SUM(amount_cents), 0) AS BIGINT) "
+                        "FROM prize_payouts WHERE round_id = ?",
                         (old_round["id"],),
                     ).fetchone()[0],
                     "payouts": [
@@ -1144,7 +1145,8 @@ def make_state(user_id: int) -> dict[str, object]:
                 "points": total_points,
                 "rank": user_rank,
                 "totalPayoutCents": db.execute(
-                    "SELECT COALESCE(SUM(amount_cents), 0) FROM prize_payouts"
+                    "SELECT CAST(COALESCE(SUM(amount_cents), 0) AS BIGINT) "
+                    "FROM prize_payouts"
                 ).fetchone()[0],
             },
         }
@@ -1319,7 +1321,8 @@ def make_admin_state() -> dict[str, object]:
                 round_data["totalCollectedCents"] for round_data in rounds_data
             ),
             "totalPaidOutCents": db.execute(
-                "SELECT COALESCE(SUM(amount_cents), 0) FROM prize_payouts"
+                "SELECT CAST(COALESCE(SUM(amount_cents), 0) AS BIGINT) "
+                "FROM prize_payouts"
             ).fetchone()[0],
         }
 
