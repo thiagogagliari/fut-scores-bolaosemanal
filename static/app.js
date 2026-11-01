@@ -127,7 +127,7 @@ function renderAuth() {
           <div class="field"><label for="password">Senha</label><input id="password" name="password" type="password" autocomplete="${register ? "new-password" : "current-password"}" placeholder="${register ? "Mínimo de 8 caracteres" : "Sua senha"}" required minlength="8"></div>
           ${register ? `<div class="field"><label for="team">Time do coração</label><select id="team" name="team" required><option value="">Escolha seu time</option>${state.teams.map((team) => `<option value="${escapeText(team.name)}">${escapeText(team.name)}</option>`).join("")}</select></div>` : ""}
           <button class="primary-button" type="submit">${register ? "Criar meu perfil" : "Entrar no bolão"} <span aria-hidden="true">→</span></button>
-          ${register ? "" : `<p class="demo-note">Conta demo jogador: <strong>torcedor@futscores.com / torcida123</strong></p>`}
+          ${register ? "" : `<p class="demo-note">No site publicado, crie seu perfil pelo cadastro. A conta demo existe apenas no ambiente local.</p>`}
         </form>
       </section>
     </main>`;

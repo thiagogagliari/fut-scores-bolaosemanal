@@ -142,6 +142,9 @@ defina `FUTSCORES_HOST=0.0.0.0`.
    nesta conversa.
 5. Faça o deploy. A primeira requisição inicializa/verifica o esquema. O login
    administrativo configurado atualiza a conta de administrador importada.
+   A conta de demonstração de jogador (`torcedor@futscores.com`) existe apenas
+   no SQLite local; no PostgreSQL, cada participante deve criar seu perfil pelo
+   formulário do site.
 
 O runtime da Vercel precisa de rede até o PostgreSQL; o arquivo SQLite do
 computador não é enviado nem usado em produção. A dependência PostgreSQL está
