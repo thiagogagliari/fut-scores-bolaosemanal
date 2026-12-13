@@ -2,13 +2,29 @@ from __future__ import annotations
 
 import traceback
 from threading import Lock
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from app import FutScoresHandler, init_database
 
 
 _init_lock = Lock()
 _initialized = False
+
+
+def restore_original_path(path: str) -> str:
+    query_items = parse_qsl(urlsplit(path).query, keep_blank_values=True)
+    original_path = next(
+        (value for key, value in query_items if key == "_route"),
+        None,
+    )
+    if original_path is None:
+        return path
+    original_query = [
+        (key, value) for key, value in query_items if key != "_route"
+    ]
+    if original_query:
+        return f"{original_path}?{urlencode(original_query)}"
+    return original_path
 
 
 class handler(FutScoresHandler):
@@ -27,7 +43,5 @@ class handler(FutScoresHandler):
 
         if not super().parse_request():
             return False
-        original_path = parse_qs(urlsplit(self.path).query).get("_route", [])
-        if original_path:
-            self.path = original_path[0]
+        self.path = restore_original_path(self.path)
         return True

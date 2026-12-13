@@ -15,16 +15,19 @@ import app
 
 TABLES = (
     "users",
+    "competitions",
+    "competition_participants",
     "rounds",
     "teams",
     "app_settings",
     "matches",
     "picks",
+    "round_boosters",
     "payments",
     "winner_verifications",
     "prize_payouts",
 )
-IDENTITY_TABLES = ("users", "rounds", "matches", "teams")
+IDENTITY_TABLES = ("users", "competitions", "rounds", "matches", "teams")
 EMPTY_CHECK_TABLES = (*TABLES, "sessions")
 
 
@@ -88,8 +91,18 @@ def main() -> int:
 
     with sqlite3.connect(app.DB_PATH) as source:
         source.row_factory = sqlite3.Row
+        source_tables = {
+            row["name"]
+            for row in source.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            )
+        }
         counts = {
-            table: source.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+            table: (
+                source.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+                if table in source_tables
+                else 0
+            )
             for table in EMPTY_CHECK_TABLES
         }
         print("Registros no SQLite local:")
@@ -136,6 +149,8 @@ def main() -> int:
                     destination.execute(f"DELETE FROM {table}")
 
             for table in TABLES:
+                if table not in source_tables:
+                    continue
                 columns = [
                     column["name"]
                     for column in source.execute(f"PRAGMA table_info({table})")
@@ -143,6 +158,27 @@ def main() -> int:
                 rows = source.execute(f"SELECT * FROM {table}").fetchall()
                 if not rows:
                     continue
+                imported_rows = [
+                    tuple(row[column] for column in columns) for row in rows
+                ]
+                if table == "rounds" and "scoring_version" not in columns:
+                    columns.append("scoring_version")
+                    imported_rows = [
+                        (*row, app.LEGACY_SCORING_VERSION)
+                        for row in imported_rows
+                    ]
+                if table == "matches" and "is_final" not in columns:
+                    columns.append("is_final")
+                    imported_rows = [(*row, False) for row in imported_rows]
+                if table == "matches" and "is_final" in columns:
+                    final_column = columns.index("is_final")
+                    imported_rows = [
+                        tuple(
+                            bool(value) if index == final_column else value
+                            for index, value in enumerate(row)
+                        )
+                        for row in imported_rows
+                    ]
                 column_list = ", ".join(columns)
                 placeholders = ", ".join("%s" for _ in columns)
                 statement = (
@@ -151,7 +187,7 @@ def main() -> int:
                 )
                 destination.executemany(
                     statement,
-                    [tuple(row[column] for column in columns) for row in rows],
+                    imported_rows,
                 )
 
             for table in IDENTITY_TABLES:

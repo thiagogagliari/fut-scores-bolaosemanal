@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630" role="img" aria-labelledby="title description">
+  <title id="title">Como funciona o bolão Fut Scores</title>
+  <desc id="description">Cadastre-se, palpite nos placares, pague via Pix com confirmação manual e some pontos para disputar o prêmio.</desc>
+  <defs>
+    <linearGradient id="background" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#101d19"/>
+      <stop offset=".52" stop-color="#09120f"/>
+      <stop offset="1" stop-color="#111820"/>
+    </linearGradient>
+    <linearGradient id="card" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#17251f"/>
+      <stop offset="1" stop-color="#121b1a"/>
+    </linearGradient>
+    <radialGradient id="glow">
+      <stop stop-color="#74f245" stop-opacity=".18"/>
+      <stop offset="1" stop-color="#74f245" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="shadow" x="-.1" y="-.1" width="1.2" height="1.3">
+      <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#000" flood-opacity=".28"/>
+    </filter>
+  </defs>
+  <rect width="1200" height="630" fill="url(#background)"/>
+  <circle cx="1050" cy="68" r="290" fill="url(#glow)"/>
+  <circle cx="53" cy="570" r="205" fill="url(#glow)"/>
+  <g fill="none" stroke="#a9f27a" stroke-opacity=".055" stroke-width="2">
+    <circle cx="1080" cy="340" r="180"/>
+    <circle cx="1080" cy="340" r="130"/>
+    <path d="M900 340h360M1080 160v360"/>
+  </g>
+  <g font-family="Arial, Helvetica, sans-serif">
+    <text x="66" y="62" fill="#fff" font-size="24" font-weight="900" letter-spacing="-.7">FUT<tspan fill="#7ef33d">//</tspan>SCORES</text>
+    <rect x="889" y="33" width="245" height="38" rx="19" fill="#1b2b20" stroke="#6de838" stroke-opacity=".6"/>
+    <circle cx="912" cy="52" r="5" fill="#7ef33d"/>
+    <text x="929" y="57" fill="#d9f6c7" font-size="13" font-weight="700" letter-spacing="1.5">SEU BOLÃO DE FUTEBOL</text>
+
+    <text x="66" y="133" fill="#f3d52c" font-size="13" font-weight="800" letter-spacing="2.6">PALPITE • PONTUE • CONCORRA</text>
+    <text x="64" y="193" fill="#fff" font-size="47" font-weight="900" letter-spacing="-1.7">COMO FUNCIONA</text>
+    <text x="67" y="232" fill="#fff" font-size="29" font-weight="800">O BOLÃO?</text>
+    <path d="M66 252h82" stroke="#7ef33d" stroke-width="5" stroke-linecap="round"/>
+
+    <g filter="url(#shadow)">
+      <rect x="66" y="278" width="514" height="112" rx="18" fill="url(#card)" stroke="#304039"/>
+      <rect x="602" y="278" width="532" height="112" rx="18" fill="url(#card)" stroke="#304039"/>
+      <rect x="66" y="405" width="514" height="112" rx="18" fill="url(#card)" stroke="#304039"/>
+      <rect x="602" y="405" width="532" height="112" rx="18" fill="url(#card)" stroke="#304039"/>
+    </g>
+
+    <g>
+      <circle cx="112" cy="334" r="27" fill="#7ef33d"/>
+      <text x="112" y="343" fill="#10210d" font-size="25" font-weight="900" text-anchor="middle">1</text>
+      <text x="157" y="322" fill="#fff" font-size="22" font-weight="800">CADASTRE-SE</text>
+      <text x="157" y="351" fill="#b9c9bf" font-size="15">Crie sua conta e escolha seu time.</text>
+
+      <circle cx="648" cy="334" r="27" fill="#7ef33d"/>
+      <text x="648" y="343" fill="#10210d" font-size="25" font-weight="900" text-anchor="middle">2</text>
+      <text x="693" y="322" fill="#fff" font-size="22" font-weight="800">DÊ SEUS PALPITES</text>
+      <text x="693" y="351" fill="#b9c9bf" font-size="15">Escolha os placares antes de cada jogo.</text>
+
+      <circle cx="112" cy="461" r="27" fill="#f3d52c"/>
+      <text x="112" y="470" fill="#27210a" font-size="25" font-weight="900" text-anchor="middle">3</text>
+      <text x="157" y="449" fill="#fff" font-size="22" font-weight="800">PAGUE VIA PIX</text>
+      <text x="157" y="477" fill="#b9c9bf" font-size="14">Pague a rodada; o admin confirma antes</text>
+      <text x="157" y="497" fill="#b9c9bf" font-size="14">do primeiro jogo válido.</text>
+
+      <circle cx="648" cy="461" r="27" fill="#f3d52c"/>
+      <text x="648" y="470" fill="#27210a" font-size="25" font-weight="900" text-anchor="middle">4</text>
+      <text x="693" y="449" fill="#fff" font-size="22" font-weight="800">SOME PONTOS E CONCORRA</text>
+      <text x="693" y="477" fill="#b9c9bf" font-size="14">Placar exato vale 10 pontos. Quem lidera</text>
+      <text x="693" y="497" fill="#b9c9bf" font-size="14">divide o prêmio da rodada.</text>
+    </g>
+
+    <path d="M66 545h1068" stroke="#35433b" stroke-width="1"/>
+    <circle cx="78" cy="575" r="5" fill="#f3d52c"/>
+    <text x="94" y="580" fill="#e1eadf" font-size="13" font-weight="700">Sem confirmação automática: pagamento conferido manualmente.</text>
+    <text x="1134" y="580" fill="#7ef33d" font-size="13" font-weight="800" text-anchor="end">fut-scores-bolaosemanal.vercel.app</text>
+  </g>
+</svg>
