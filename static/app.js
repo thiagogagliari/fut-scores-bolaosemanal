@@ -514,6 +514,22 @@ function renderSofaScoreWidget(match) {
   </section>`;
 }
 
+
+function renderSofaScoreWidget(match) {
+  const id = match.sofascoreId;
+  if (!id) return "";
+  return `<section class="sofa-score-widget" aria-label="Placar ao vivo SofaScore">
+    <iframe
+      class="sofa-iframe"
+      title="Resultado ao vivo"
+      src="https://widgets.sofascore.com/pt-BR/embed/liveResult?id=${escapeText(id)}&widgetTheme=dark"
+      frameborder="0"
+      scrolling="no"
+      loading="lazy"
+    ></iframe>
+  </section>`;
+}
+
 function renderMatches() {
   const matches = state.data.round.matches;
   if (!matches.length) return `<p class="empty-note">Ainda não há jogos para esta rodada.</p>`;
@@ -584,7 +600,6 @@ function renderMatches() {
         ? "Prazo de pagamento encerrado · não elegível nesta rodada"
       : locked ? "Sem palpite neste jogo"
         : "Preencha os dois placares para salvar";
-    const sofascoreWidget = match.sofascoreId ? renderSofaScoreWidget(match) : "";
     return `<article class="match-card status-${matchStatus.className}${exactPick ? " exact-hit" : ""}" data-match-id="${match.id}">
       <div class="match-meta">
         <div class="match-meta-top${started ? " match-meta-live" : " match-meta-scheduled"}">${started ? "" : `<span class="match-kickoff"><strong>${formatMatchCardDate(match.startsAt)}</strong><span>${formatMatchCardTime(match.startsAt)}</span></span>`}<span class="match-status ${matchStatus.className}"${match.live ? ` data-match-clock data-starts-at="${escapeText(match.startsAt)}"` : ""}>${matchStatus.label}</span>${countdown ? `<span class="match-countdown${countdown.closed ? " closed" : ""}" data-match-countdown data-countdown-deadline="${escapeText(countdownDeadline)}">${countdown.label}</span>` : ""}</div>
@@ -593,14 +608,15 @@ function renderMatches() {
       ${boostControl ? `<div class="match-boost-controls">${boostControl}</div>` : ""}
       <div class="match-row${showLiveScore ? " match-row-started" : ""}">
         <div class="team"><span class="team-crest-slot">${teamCrest(match.home)}</span><span class="team-name">${escapeText(match.home)}</span></div>
-        ${showLiveScore
-          ? `<div class="match-live-score${hasFinalScore ? " is-final" : ""}">
-              <span>${hasFinalScore ? "Placar final" : "Placar atual"}</span>
-              <strong>${hasFinalScore ? `${match.homeResult} <i>×</i> ${match.awayResult}` : "— <i>×</i> —"}</strong>
+        ${hasFinalScore
+          ? `<div class="match-final-score">
+              <strong>${match.homeResult} <i>×</i> ${match.awayResult}</strong>
             </div>`
-          : `<input class="score-input" type="number" min="0" max="20" inputmode="numeric" aria-label="Palpite de gols do ${escapeText(match.home)}" value="${homePick}" ${locked ? "disabled" : ""}>
-            <span class="score-separator">×</span>
-            <input class="score-input" type="number" min="0" max="20" inputmode="numeric" aria-label="Palpite de gols do ${escapeText(match.away)}" value="${awayPick}" ${locked ? "disabled" : ""}>`}
+          : showLiveScore && match.sofascoreId
+            ? `<div class="match-live-placeholder"></div>`
+            : `<input class="score-input" type="number" min="0" max="20" inputmode="numeric" aria-label="Palpite de gols do ${escapeText(match.home)}" value="${homePick}" ${locked ? "disabled" : ""}>
+              <span class="score-separator">×</span>
+              <input class="score-input" type="number" min="0" max="20" inputmode="numeric" aria-label="Palpite de gols do ${escapeText(match.away)}" value="${awayPick}" ${locked ? "disabled" : ""}>`}
         <div class="team"><span class="team-crest-slot">${teamCrest(match.away)}</span><span class="team-name">${escapeText(match.away)}</span></div>
       </div>
       ${sofascoreWidget}
