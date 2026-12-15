@@ -3351,7 +3351,7 @@ class FutScoresHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "same-origin")
-        self.send_header("Content-Security-Policy", "default-src 'self'; img-src 'self' data: http: https:; style-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'")
+        self.send_header("Content-Security-Policy", "default-src 'self'; img-src 'self' data: http: https:; style-src 'self'; script-src 'self'; connect-src 'self'; frame-src 'self' https://widgets.sofascore.com; base-uri 'none'; frame-ancestors 'none'")
         if content_type.startswith("application/json"):
             self.send_header("Cache-Control", "no-store")
         if extra_headers:
