@@ -10,6 +10,8 @@ import re
 import secrets
 import sqlite3
 import time
+import urllib.error
+import urllib.request
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from http import HTTPStatus
@@ -32,6 +34,73 @@ DB_INTEGRITY_ERRORS: tuple[type[Exception], ...] = (sqlite3.IntegrityError,)
 BRAZIL_TIMEZONE = ZoneInfo("America/Sao_Paulo")
 LEGACY_SCORING_VERSION = 1
 CURRENT_SCORING_VERSION = 2
+SOFASCORE_CACHE: dict[str, tuple[float, dict[str, object]]] = {}
+SOFASCORE_CACHE_SECONDS = 12
+
+
+def fetch_sofascore_event(event_id: str) -> dict[str, object]:
+    """Fetch a public SofaScore event and return only fields used by FUTSCORES."""
+    cached = SOFASCORE_CACHE.get(event_id)
+    now = time.time()
+    if cached and now - cached[0] < SOFASCORE_CACHE_SECONDS:
+        return cached[1]
+
+    request = urllib.request.Request(
+        f"https://api.sofascore.com/api/v1/event/{event_id}",
+        headers={
+            "User-Agent": "Mozilla/5.0 (compatible; FUTSCORES/1.0)",
+            "Accept": "application/json",
+        },
+    )
+    with urllib.request.urlopen(request, timeout=6) as response:
+        payload = json.loads(response.read().decode("utf-8"))
+
+    event = payload.get("event") if isinstance(payload, dict) else None
+    if not isinstance(event, dict):
+        raise ValueError("Evento não encontrado no SofaScore.")
+
+    status = event.get("status") or {}
+    home_score = event.get("homeScore") or {}
+    away_score = event.get("awayScore") or {}
+    event_time = event.get("time") or {}
+    description = str(status.get("description") or "").strip()
+    status_type = str(status.get("type") or "unknown")
+    period_start = event_time.get("currentPeriodStartTimestamp") or event.get("currentPeriodStartTimestamp")
+    minute = None
+    clock_label = description or "Aguardando atualização"
+    if status_type == "inprogress":
+        if description.lower() in ("halftime", "half-time", "intervalo"):
+            clock_label = "Intervalo"
+        elif isinstance(period_start, (int, float)):
+            lower = description.lower()
+            if "2nd" in lower or "second" in lower:
+                base_minute = 45
+            elif "extra time" in lower and ("2nd" in lower or "second" in lower):
+                base_minute = 105
+            elif "extra" in lower:
+                base_minute = 90
+            else:
+                base_minute = 0
+            minute = base_minute + max(0, int((now - period_start) // 60))
+            clock_label = f"{minute}′"
+        else:
+            clock_label = description or "Ao vivo"
+    elif status_type == "finished":
+        clock_label = "Finalizado"
+
+    result: dict[str, object] = {
+        "eventId": int(event_id),
+        "statusType": status_type,
+        "statusDescription": description,
+        "clockLabel": clock_label,
+        "minute": minute,
+        "periodStartTimestamp": period_start,
+        "homeScore": home_score.get("current", home_score.get("display")),
+        "awayScore": away_score.get("current", away_score.get("display")),
+        "updatedAt": int(now),
+    }
+    SOFASCORE_CACHE[event_id] = (now, result)
+    return result
 
 TEAMS = [
     "Alemanha", "América/MG", "Arsenal", "Atalanta", "Athletic Club",
@@ -4808,6 +4877,18 @@ class FutScoresHandler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         path = urlparse(self.path).path
+        if path == "/api/sofascore/event":
+            if not self._require_user():
+                return
+            event_id = parse_qs(urlsplit(self.path).query).get("id", [""])[0]
+            if not event_id.isdigit() or len(event_id) > 12:
+                self._send(HTTPStatus.BAD_REQUEST, {"error": "ID do evento SofaScore inválido."})
+                return
+            try:
+                self._send(HTTPStatus.OK, fetch_sofascore_event(event_id))
+            except (urllib.error.URLError, TimeoutError, ValueError, json.JSONDecodeError) as exc:
+                self._send(HTTPStatus.BAD_GATEWAY, {"error": "Não foi possível consultar o SofaScore agora."})
+            return
         if path == "/api/payment-info":
             if self._require_user():
                 with connect_db() as db:
