@@ -499,7 +499,7 @@ function renderRules(scoringVersion = state.data.round.scoringVersion) {
 }
 
 async function fetchSofaScoreEvent(eventId) {
-  return api(`/api/sofascore/event?id=${encodeURIComponent(eventId)}`);
+  return api(`/api/live-score/${encodeURIComponent(eventId)}`);
 }
 
 async function syncSofaScoreEvents() {
@@ -512,7 +512,8 @@ async function syncSofaScoreEvents() {
     const results = await Promise.all(matches.map(async (match) => {
       try {
         return [match.id, await fetchSofaScoreEvent(match.sofascoreId)];
-      } catch (_) {
+      } catch (error) {
+        console.warn(`FUTSCORES: falha ao consultar SofaScore para o evento ${match.sofascoreId}.`, error);
         return [match.id, null];
       }
     }));
@@ -559,7 +560,7 @@ function renderMatches() {
       : hasFinalScore || sofaFinished
       ? { label: "Finalizado", className: "finished" }
       : sofaInProgress
-        ? { label: sofaLive.clockLabel === "Intervalo" ? "Intervalo" : `Ao vivo · ${sofaLive.clockLabel || ""}`, className: sofaLive.clockLabel === "Intervalo" ? "halftime" : "live" }
+        ? { label: sofaLive.clockLabel === "Intervalo" ? "Intervalo" : `Ao vivo · ${sofaLive.clockLabel || liveClock?.label || ""}`, className: sofaLive.clockLabel === "Intervalo" ? "halftime" : "live" }
       : match.live
         ? liveClock?.halftime
           ? { label: "Intervalo", className: "halftime" }
@@ -624,7 +625,7 @@ function renderMatches() {
           ? `<div class="match-final-score"><strong>${match.homeResult} <i>×</i> ${match.awayResult}</strong></div>`
           : showLiveScore && match.sofascoreId
             ? `<div class="match-live-score${sofaFinished ? " is-final" : ""}">
-                <span>${sofaLive ? escapeText(sofaLive.clockLabel || "Aguardando atualização") : "PLACAR AO VIVO"}</span>
+                <span>${sofaLive ? escapeText(sofaLive.clockLabel || liveClock?.label || "PLACAR AO VIVO") : "PLACAR AO VIVO"}</span>
                 <strong>${sofaLive && sofaLive.homeScore !== null && sofaLive.awayScore !== null ? `${sofaLive.homeScore} <i>×</i> ${sofaLive.awayScore}` : "– × –"}</strong>
               </div>`
             : `<input class="score-input" type="number" min="0" max="20" inputmode="numeric" aria-label="Palpite de gols do ${escapeText(match.home)}" value="${homePick}" ${locked ? "disabled" : ""}>
