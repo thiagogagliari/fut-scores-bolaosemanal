@@ -316,8 +316,10 @@ a { color: inherit; text-decoration: none; }
 .match-card.exact-hit .score-input:disabled { color: #72eda0; font-size: 18px; font-weight: 900; }
 .score-separator { color: #667386; text-align: center; font-size: 12px; }
 .match-live-score { display: grid; min-width: 132px; justify-items: center; gap: 3px; padding: 3px 8px; text-align: center; }
-.match-live-score > span { color: #f81605; font-size: 12px; font-weight: 800; letter-spacing: .6px; text-transform: uppercase; }
-.match-live-score > strong { color: #f81605; font-size: 32px; font-weight: 900; line-height: 1.1; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.match-live-score > span { color: #ff5964
+; font-size: 12px; font-weight: 800; letter-spacing: .6px; text-transform: uppercase; }
+.match-live-score > strong { color: #ff5964
+; font-size: 32px; font-weight: 900; line-height: 1.1; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .match-live-score.is-final > strong { color: #59aaff; }
 .match-card.exact-hit .match-live-score.is-final > strong { color: #72eda0; }
 .match-live-score i { padding: 0 5px; color: #8995a5; font-size: .65em; font-style: normal; }
