@@ -12,7 +12,7 @@
   --panel: #111722;
   --panel-soft: #171e2b;
   --line: #252e3b;
-  --muted: #8390a3;
+  --muted: #f53505;
   --text: #f5f7fb;
   --green: #10ed79;
   --cyan: #1dd7e9;
@@ -316,8 +316,8 @@ a { color: inherit; text-decoration: none; }
 .match-card.exact-hit .score-input:disabled { color: #72eda0; font-size: 18px; font-weight: 900; }
 .score-separator { color: #667386; text-align: center; font-size: 12px; }
 .match-live-score { display: grid; min-width: 132px; justify-items: center; gap: 3px; padding: 3px 8px; text-align: center; }
-.match-live-score > span { color: var(--muted); font-size: 9px; font-weight: 800; letter-spacing: .6px; text-transform: uppercase; }
-.match-live-score > strong { color: #8d99a8; font-size: 32px; font-weight: 900; line-height: 1.1; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.match-live-score > span { color: var(--muted); font-size: 12px; font-weight: 800; letter-spacing: .6px; text-transform: uppercase; }
+.match-live-score > strong { color: #f81605; font-size: 32px; font-weight: 900; line-height: 1.1; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .match-live-score.is-final > strong { color: #59aaff; }
 .match-card.exact-hit .match-live-score.is-final > strong { color: #72eda0; }
 .match-live-score i { padding: 0 5px; color: #8995a5; font-size: .65em; font-style: normal; }
@@ -757,7 +757,7 @@ a { color: inherit; text-decoration: none; }
   .match-row .team-crest-slot { min-height: 66px; }
   .match-row .team-badge { width: 54px; height: 62px; }
   .match-live-score { min-width: 96px; padding-inline: 2px; }
-  .match-live-score > strong { font-size: 25px; }
+  .match-live-score > strong { font-size: 25px; color:rgba(231, 13, 13, 0.993) }
   .match-pick-recap { font-size: 10px; }
   .match-pick-recap strong { font-size: 13px; }
   .standing-crest, .admin-crest { width: 30px; height: 34px; }
