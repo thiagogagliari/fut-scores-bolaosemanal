@@ -17,7 +17,7 @@ from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Generator
-from urllib.parse import parse_qs, urlparse, urlsplit
+from urllib.parse import parse_qs, urlencode, urlparse, urlsplit
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
 from zoneinfo import ZoneInfo
@@ -883,47 +883,103 @@ def datetime_utc_sort_key(value: str) -> datetime:
     return parsed.astimezone(timezone.utc)
 
 
-def fetch_sofascore_event(event_id: str) -> dict[str, object]:
-    """Fetch the compact live state for a SofaScore football event.
+LIVE_SCORE_CACHE: dict[str, tuple[float, dict[str, object]]] = {}
+LIVE_SCORE_CACHE_TTL = 45
 
-    This uses SofaScore's public event endpoint only as a data source; the
-    FUTSCORES frontend renders the score itself instead of embedding the
-    SofaScore widget.
+
+def fetch_apifootball_event(event_id: str) -> dict[str, object]:
+    """Fetch one event from the legacy API-Football widget API.
+
+    The Widget Key is read only on the server. The existing database column
+    sofascore_id is retained for backwards compatibility, but now stores the
+    API-Football match_id entered by the administrator.
     """
     if not re.fullmatch(r"\d{1,12}", event_id):
-        raise ValueError("ID do SofaScore inválido.")
-    url = f"https://www.sofascore.com/api/v1/event/{event_id}"
+        raise ValueError("ID da API-Football inválido.")
+
+    widget_key = os.environ.get("APIFOOTBALL_WIDGET_KEY", "").strip()
+    if not widget_key:
+        raise RuntimeError("Integração API-Football não configurada no servidor.")
+
+    cached = LIVE_SCORE_CACHE.get(event_id)
+    if cached and time.monotonic() - cached[0] < LIVE_SCORE_CACHE_TTL:
+        return dict(cached[1])
+
+    query = urlencode({
+        "action": "get_events",
+        "Widgetkey": widget_key,
+        "match_id": event_id,
+        "timezone": "America/Sao_Paulo",
+        "withOutDetails": "true",
+    })
     request = Request(
-        url,
-        headers={
-            "Accept": "application/json",
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/159 Safari/537.36",
-        },
+        f"https://apiv3.apifootball.com/?{query}",
+        headers={"Accept": "application/json", "User-Agent": "FUTSCORES/1.0"},
     )
     try:
-        with urlopen(request, timeout=8) as response:
+        with urlopen(request, timeout=10) as response:
             payload = json.loads(response.read().decode("utf-8"))
     except HTTPError as exc:
-        raise RuntimeError(f"SofaScore respondeu HTTP {exc.code}.") from exc
-    except (URLError, TimeoutError, json.JSONDecodeError, UnicodeDecodeError) as exc:
-        raise RuntimeError("Não foi possível consultar o SofaScore agora.") from exc
+        raise RuntimeError(f"API-Football respondeu HTTP {exc.code}.") from None
+    except (URLError, TimeoutError, json.JSONDecodeError, UnicodeDecodeError):
+        raise RuntimeError("Não foi possível consultar a API-Football agora.") from None
 
-    event = payload.get("event") if isinstance(payload, dict) else None
-    if not isinstance(event, dict):
-        raise RuntimeError("Resposta inválida do SofaScore.")
-    home_score = event.get("homeScore") or {}
-    away_score = event.get("awayScore") or {}
-    status = event.get("status") or {}
-    event_time = event.get("time") or {}
+    if isinstance(payload, dict) and payload.get("error"):
+        raise RuntimeError("API-Football não retornou a partida solicitada.")
+    if isinstance(payload, dict):
+        events = [payload] if payload.get("match_id") else []
+    elif isinstance(payload, list):
+        events = payload
+    else:
+        events = []
+    event = next(
+        (item for item in events if isinstance(item, dict) and str(item.get("match_id")) == event_id),
+        None,
+    )
+    if event is None:
+        raise RuntimeError("Partida não encontrada na conta API-Football. Confira o ID e a cobertura do plano.")
+
+    raw_status = str(event.get("match_status") or "").strip()
+    normalized_status = raw_status.casefold()
+    finished_statuses = {"finished", "after et", "after pen.", "after pen", "ft", "aet", "pen"}
+    cancelled_statuses = {"cancelled", "canceled", "postponed", "abandoned", "awarded"}
+    if normalized_status in finished_statuses:
+        status_type = "finished"
+        clock_label = "Finalizado"
+    elif normalized_status in cancelled_statuses:
+        status_type = "cancelled"
+        clock_label = raw_status or "Partida indisponível"
+    elif normalized_status == "half time":
+        status_type = "inprogress"
+        clock_label = "Intervalo"
+    elif re.fullmatch(r"\d{1,3}(?:\+\d{1,2})?", raw_status):
+        status_type = "inprogress"
+        clock_label = f"{raw_status}'"
+    elif raw_status:
+        status_type = "scheduled"
+        clock_label = raw_status
+    else:
+        status_type = "scheduled"
+        clock_label = "Aguardando atualização"
+
+    def parse_score(value: object) -> int | None:
+        if value is None or str(value).strip() == "":
+            return None
+        try:
+            score = int(str(value).strip())
+        except ValueError:
+            return None
+        return score if 0 <= score <= 99 else None
+
     return {
         "eventId": int(event_id),
-        "homeScore": home_score.get("current", home_score.get("display", home_score.get("normaltime"))),
-        "awayScore": away_score.get("current", away_score.get("display", away_score.get("normaltime"))),
-        "statusType": status.get("type"),
-        "statusDescription": status.get("description"),
-        "statusCode": status.get("code"),
-        "currentPeriodStartTimestamp": event_time.get("currentPeriodStartTimestamp") or event.get("currentPeriodStartTimestamp"),
-        "startTimestamp": event.get("startTimestamp"),
+        "homeScore": parse_score(event.get("match_hometeam_score")),
+        "awayScore": parse_score(event.get("match_awayteam_score")),
+        "statusType": status_type,
+        "statusDescription": raw_status or "Aguardando atualização",
+        "clockLabel": clock_label,
+        "matchDate": event.get("match_date"),
+        "matchTime": event.get("match_time"),
     }
 
 
@@ -3757,7 +3813,7 @@ class FutScoresHandler(BaseHTTPRequestHandler):
             if sofascore_id is not None and not isinstance(sofascore_id, str):
                 self._send(
                     HTTPStatus.BAD_REQUEST,
-                    {"error": "O ID do SofaScore deve ser um texto."},
+                    {"error": "O ID da API-Football deve ser um texto."},
                 )
                 return
             if not isinstance(is_final, bool):
@@ -4374,7 +4430,7 @@ class FutScoresHandler(BaseHTTPRequestHandler):
             if sofascore_id is not None and not isinstance(sofascore_id, str):
                 self._send(
                     HTTPStatus.BAD_REQUEST,
-                    {"error": "O ID do SofaScore deve ser um texto."},
+                    {"error": "O ID da API-Football deve ser um texto."},
                 )
                 return
             if "cancelled" in body and not isinstance(cancelled_value, bool):
@@ -4859,7 +4915,7 @@ class FutScoresHandler(BaseHTTPRequestHandler):
             if self._require_user() is None:
                 return
             try:
-                self._send(HTTPStatus.OK, fetch_sofascore_event(live_match.group(1)))
+                self._send(HTTPStatus.OK, fetch_apifootball_event(live_match.group(1)))
             except ValueError as exc:
                 self._send(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
             except RuntimeError as exc:

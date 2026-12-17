@@ -4,8 +4,8 @@ const state = { user: null, data: null, liveScores: {}, adminData: null, pixPaym
 let stateSyncTimer = null;
 let stateSyncInProgress = false;
 let matchClockTimer = null;
-let sofaScoreTimer = null;
-let sofaScoreSyncInProgress = false;
+let liveScoreTimer = null;
+let liveScoreSyncInProgress = false;
 const pickSaveJobs = new Map();
 const shownMatchReminderIds = new Set();
 
@@ -498,22 +498,22 @@ function renderRules(scoringVersion = state.data.round.scoringVersion) {
   </aside>`;
 }
 
-async function fetchSofaScoreEvent(eventId) {
+async function fetchLiveScoreEvent(eventId) {
   return api(`/api/live-score/${encodeURIComponent(eventId)}`);
 }
 
-async function syncSofaScoreEvents() {
-  if (!state.user || !state.data?.round?.matches || sofaScoreSyncInProgress) return;
+async function syncLiveScoreEvents() {
+  if (!state.user || !state.data?.round?.matches || liveScoreSyncInProgress) return;
   if (document.visibilityState === "hidden") return;
-  const matches = state.data.round.matches.filter((match) => match.sofascoreId && match.started && !match.cancelled && state.liveScores?.[match.id]?.statusType !== "finished");
+  const matches = state.data.round.matches.filter((match) => match.sofascoreId && match.started && !match.cancelled && !(["finished", "cancelled"].includes(state.liveScores?.[match.id]?.statusType)));
   if (!matches.length) return;
-  sofaScoreSyncInProgress = true;
+  liveScoreSyncInProgress = true;
   try {
     const results = await Promise.all(matches.map(async (match) => {
       try {
-        return [match.id, await fetchSofaScoreEvent(match.sofascoreId)];
+        return [match.id, await fetchLiveScoreEvent(match.sofascoreId)];
       } catch (error) {
-        console.warn(`FUTSCORES: falha ao consultar SofaScore para o evento ${match.sofascoreId}.`, error);
+        console.warn(`FUTSCORES: falha ao consultar API-Football para a partida ${match.sofascoreId}.`, error);
         return [match.id, null];
       }
     }));
@@ -528,14 +528,15 @@ async function syncSofaScoreEvents() {
     }
     if (changed && state.tab === "picks" && !hasUnsubmittedPicks()) renderApp();
   } finally {
-    sofaScoreSyncInProgress = false;
+    liveScoreSyncInProgress = false;
   }
 }
 
-function startSofaScoreSync() {
-  if (sofaScoreTimer !== null) window.clearInterval(sofaScoreTimer);
-  void syncSofaScoreEvents();
-  sofaScoreTimer = window.setInterval(syncSofaScoreEvents, 20_000);
+function startLiveScoreSync() {
+  if (liveScoreTimer !== null) window.clearInterval(liveScoreTimer);
+  void syncLiveScoreEvents();
+  // API-Football recommends at most one livescore request per minute.
+  liveScoreTimer = window.setInterval(syncLiveScoreEvents, 60_000);
 }
 
 function renderMatches() {
@@ -547,9 +548,10 @@ function renderMatches() {
     const locked = match.cancelled || state.data.round.status === "finished" || started || state.data.round.picksLocked;
     const hasFinalScore = !match.cancelled && match.homeResult !== null && match.awayResult !== null;
     const showLiveScore = started && !match.cancelled;
-    const sofaLive = state.liveScores?.[match.id] || null;
-    const sofaInProgress = sofaLive?.statusType === "inprogress";
-    const sofaFinished = sofaLive?.statusType === "finished";
+    const liveData = state.liveScores?.[match.id] || null;
+    const liveInProgress = liveData?.statusType === "inprogress";
+    const liveFinished = liveData?.statusType === "finished";
+    const liveUnavailable = liveData?.statusType === "cancelled";
     const liveClock = match.live ? getMatchClock(match.startsAt) : null;
     const countdownDeadline = match.startsAt;
     const showCountdown = !locked && !match.cancelled && !started
@@ -557,10 +559,12 @@ function renderMatches() {
     const countdown = showCountdown ? getMatchCountdown(countdownDeadline) : null;
     const matchStatus = match.cancelled
       ? { label: "Anulado", className: "cancelled" }
-      : hasFinalScore || sofaFinished
+      : hasFinalScore || liveFinished
       ? { label: "Finalizado", className: "finished" }
-      : sofaInProgress
-        ? { label: sofaLive.clockLabel === "Intervalo" ? "Intervalo" : `Ao vivo · ${sofaLive.clockLabel || liveClock?.label || ""}`, className: sofaLive.clockLabel === "Intervalo" ? "halftime" : "live" }
+      : liveUnavailable
+        ? { label: liveData.clockLabel || "Partida indisponível", className: "closed" }
+      : liveInProgress
+        ? { label: liveData.clockLabel === "Intervalo" ? "Intervalo" : `Ao vivo · ${liveData.clockLabel || liveClock?.label || ""}`, className: liveData.clockLabel === "Intervalo" ? "halftime" : "live" }
       : match.live
         ? liveClock?.halftime
           ? { label: "Intervalo", className: "halftime" }
@@ -624,9 +628,9 @@ function renderMatches() {
         ${hasFinalScore
           ? `<div class="match-final-score"><strong>${match.homeResult} <i>×</i> ${match.awayResult}</strong></div>`
           : showLiveScore && match.sofascoreId
-            ? `<div class="match-live-score${sofaFinished ? " is-final" : ""}">
-                <span>${sofaLive ? escapeText(sofaLive.clockLabel || liveClock?.label || "PLACAR AO VIVO") : "PLACAR AO VIVO"}</span>
-                <strong>${sofaLive && sofaLive.homeScore !== null && sofaLive.awayScore !== null ? `${sofaLive.homeScore} <i>×</i> ${sofaLive.awayScore}` : "– × –"}</strong>
+            ? `<div class="match-live-score${liveFinished ? " is-final" : ""}">
+                <span>${liveData ? escapeText(liveData.clockLabel || liveClock?.label || "PLACAR AO VIVO") : "PLACAR AO VIVO"}</span>
+                <strong>${liveData && liveData.homeScore !== null && liveData.awayScore !== null ? `${liveData.homeScore} <i>×</i> ${liveData.awayScore}` : "– × –"}</strong>
               </div>`
             : `<input class="score-input" type="number" min="0" max="20" inputmode="numeric" aria-label="Palpite de gols do ${escapeText(match.home)}" value="${homePick}" ${locked ? "disabled" : ""}>
               <span class="score-separator">×</span>
@@ -736,7 +740,7 @@ function startMatchClockTimer() {
   if (app.querySelector("[data-match-clock], [data-match-countdown]")) {
     matchClockTimer = window.setInterval(updateMatchClocks, 1_000);
   }
-  startSofaScoreSync();
+  startLiveScoreSync();
 }
 
 function renderRoundWinnerCard(winner, matches) {
@@ -1503,7 +1507,7 @@ function renderAdmin() {
         <label>Visitante<select name="away" required>${teamOptions()}</select></label>
         <label>Data e horário<input name="startsAt" type="datetime-local" required></label>
         <label>Torneio<select name="tournamentId" required>${tournamentOptions(null, true)}</select></label>
-        <label>ID do SofaScore<input name="sofascoreId" type="text" placeholder="Ex: 16285120"></label>
+        <label>ID da API-Football<input name="sofascoreId" type="text" placeholder="ID da partida na API-Football"></label>
         <button class="save-button" type="submit" ${!tournaments.length ? "disabled" : ""}>Adicionar partida</button>
       </form>
       <div class="admin-match-list">${selected.matches.length ? selected.matches.map((match) => `
@@ -1522,7 +1526,7 @@ function renderAdmin() {
             <label>Visitante<select name="away" required>${teamOptions(match.away)}</select></label>
             <label>Início<input name="startsAt" type="datetime-local" required value="${escapeText(datetimeLocalValue(match.startsAt))}"></label>
             <label>Torneio<select name="tournamentId">${tournamentOptions(match.tournamentId)}</select></label>
-            <label>ID do SofaScore<input name="sofascoreId" type="text" value="${match.sofascoreId || ""}" placeholder="Ex: 16285120"></label>
+            <label>ID da API-Football<input name="sofascoreId" type="text" value="${match.sofascoreId || ""}" placeholder="ID da partida na API-Football"></label>
             <label class="match-cancel-toggle"><input name="cancelled" type="checkbox" ${match.cancelled ? "checked" : ""}> Anular partida · excluir da pontuação</label>
             <button class="save-button" type="submit">Salvar</button>
             <button class="delete-button" type="button" data-delete-match="${match.id}" aria-label="Excluir partida">Excluir</button>
