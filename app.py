@@ -887,6 +887,85 @@ LIVE_SCORE_CACHE: dict[str, tuple[float, dict[str, object]]] = {}
 LIVE_SCORE_CACHE_TTL = 45
 
 
+
+def normalize_apifootball_event(event: dict[str, object]) -> dict[str, object]:
+    event_id = str(event.get("match_id") or "")
+    raw_status = str(event.get("match_status") or "").strip()
+    normalized_status = raw_status.casefold()
+    finished_statuses = {"finished", "after et", "after pen.", "after pen", "ft", "aet", "pen"}
+    cancelled_statuses = {"cancelled", "canceled", "postponed", "abandoned", "awarded"}
+    if normalized_status in finished_statuses:
+        status_type, clock_label = "finished", "Finalizado"
+    elif normalized_status in cancelled_statuses:
+        status_type, clock_label = "cancelled", raw_status or "Partida indisponível"
+    elif normalized_status == "half time":
+        status_type, clock_label = "inprogress", "Intervalo"
+    elif re.fullmatch(r"\d{1,3}(?:\+\d{1,2})?", raw_status):
+        status_type, clock_label = "inprogress", f"{raw_status}'"
+    elif raw_status:
+        status_type, clock_label = "scheduled", raw_status
+    else:
+        status_type, clock_label = "scheduled", "Aguardando atualização"
+
+    def parse_score(value: object) -> int | None:
+        if value is None or str(value).strip() == "":
+            return None
+        try:
+            score = int(str(value).strip())
+        except ValueError:
+            return None
+        return score if 0 <= score <= 99 else None
+
+    return {
+        "eventId": int(event_id) if event_id.isdigit() else event_id,
+        "homeScore": parse_score(event.get("match_hometeam_score")),
+        "awayScore": parse_score(event.get("match_awayteam_score")),
+        "statusType": status_type,
+        "statusDescription": raw_status or "Aguardando atualização",
+        "clockLabel": clock_label,
+        "matchDate": event.get("match_date"),
+        "matchTime": event.get("match_time"),
+    }
+
+
+def fetch_apifootball_live_batch() -> list[dict[str, object]]:
+    """Fetch all live events in one API request; cached briefly to avoid duplicates."""
+    cache_key = "__live_batch__"
+    cached = LIVE_SCORE_CACHE.get(cache_key)
+    if cached and time.monotonic() - cached[0] < 45:
+        return list(cached[1].get("events", []))
+
+    widget_key = os.environ.get("APIFOOTBALL_WIDGET_KEY", "").strip()
+    if not widget_key:
+        raise RuntimeError("Integração API-Football não configurada no servidor.")
+    query = urlencode({
+        "action": "get_events",
+        "Widgetkey": widget_key,
+        "match_live": "1",
+        "timezone": "America/Sao_Paulo",
+        "withOutDetails": "true",
+    })
+    request = Request(
+        f"https://apiv3.apifootball.com/?{query}",
+        headers={"Accept": "application/json", "User-Agent": "FUTSCORES/1.0"},
+    )
+    try:
+        with urlopen(request, timeout=10) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except HTTPError as exc:
+        raise RuntimeError(f"API-Football respondeu HTTP {exc.code}.") from None
+    except (URLError, TimeoutError, json.JSONDecodeError, UnicodeDecodeError):
+        raise RuntimeError("Não foi possível consultar a API-Football agora.") from None
+
+    events = payload if isinstance(payload, list) else ([payload] if isinstance(payload, dict) and payload.get("match_id") else [])
+    normalized = [
+        normalize_apifootball_event(event)
+        for event in events
+        if isinstance(event, dict) and str(event.get("match_id", "")).isdigit()
+    ]
+    LIVE_SCORE_CACHE[cache_key] = (time.monotonic(), {"events": normalized})
+    return normalized
+
 def fetch_apifootball_event(event_id: str) -> dict[str, object]:
     """Fetch one event from the legacy API-Football widget API.
 
@@ -939,48 +1018,7 @@ def fetch_apifootball_event(event_id: str) -> dict[str, object]:
     if event is None:
         raise RuntimeError("Partida não encontrada na conta API-Football. Confira o ID e a cobertura do plano.")
 
-    raw_status = str(event.get("match_status") or "").strip()
-    normalized_status = raw_status.casefold()
-    finished_statuses = {"finished", "after et", "after pen.", "after pen", "ft", "aet", "pen"}
-    cancelled_statuses = {"cancelled", "canceled", "postponed", "abandoned", "awarded"}
-    if normalized_status in finished_statuses:
-        status_type = "finished"
-        clock_label = "Finalizado"
-    elif normalized_status in cancelled_statuses:
-        status_type = "cancelled"
-        clock_label = raw_status or "Partida indisponível"
-    elif normalized_status == "half time":
-        status_type = "inprogress"
-        clock_label = "Intervalo"
-    elif re.fullmatch(r"\d{1,3}(?:\+\d{1,2})?", raw_status):
-        status_type = "inprogress"
-        clock_label = f"{raw_status}'"
-    elif raw_status:
-        status_type = "scheduled"
-        clock_label = raw_status
-    else:
-        status_type = "scheduled"
-        clock_label = "Aguardando atualização"
-
-    def parse_score(value: object) -> int | None:
-        if value is None or str(value).strip() == "":
-            return None
-        try:
-            score = int(str(value).strip())
-        except ValueError:
-            return None
-        return score if 0 <= score <= 99 else None
-
-    return {
-        "eventId": int(event_id),
-        "homeScore": parse_score(event.get("match_hometeam_score")),
-        "awayScore": parse_score(event.get("match_awayteam_score")),
-        "statusType": status_type,
-        "statusDescription": raw_status or "Aguardando atualização",
-        "clockLabel": clock_label,
-        "matchDate": event.get("match_date"),
-        "matchTime": event.get("match_time"),
-    }
+    return normalize_apifootball_event(event)
 
 
 def match_is_live(
@@ -4910,6 +4948,14 @@ class FutScoresHandler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         path = urlparse(self.path).path
+        if path == "/api/live-scores":
+            if self._require_user() is None:
+                return
+            try:
+                self._send(HTTPStatus.OK, {"events": fetch_apifootball_live_batch()})
+            except RuntimeError as exc:
+                self._send(HTTPStatus.BAD_GATEWAY, {"error": str(exc)})
+            return
         live_match = re.fullmatch(r"/api/live-score/(\d{1,12})", path)
         if live_match:
             if self._require_user() is None:

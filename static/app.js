@@ -498,35 +498,39 @@ function renderRules(scoringVersion = state.data.round.scoringVersion) {
   </aside>`;
 }
 
-async function fetchLiveScoreEvent(eventId) {
-  return api(`/api/live-score/${encodeURIComponent(eventId)}`);
-}
-
 async function syncLiveScoreEvents() {
   if (!state.user || !state.data?.round?.matches || liveScoreSyncInProgress) return;
   if (document.visibilityState === "hidden") return;
-  const matches = state.data.round.matches.filter((match) => match.sofascoreId && match.started && !match.cancelled && !(["finished", "cancelled"].includes(state.liveScores?.[match.id]?.statusType)));
+
+  // Only selected matches whose scheduled kickoff has passed are eligible.
+  // Finished/cancelled matches are excluded; when none remain, no API call is made.
+  const matches = state.data.round.matches.filter((match) =>
+    match.sofascoreId &&
+    match.started &&
+    !match.cancelled &&
+    !["finished", "cancelled"].includes(state.liveScores?.[match.id]?.statusType)
+  );
   if (!matches.length) return;
+
   liveScoreSyncInProgress = true;
   try {
-    const results = await Promise.all(matches.map(async (match) => {
-      try {
-        return [match.id, await fetchLiveScoreEvent(match.sofascoreId)];
-      } catch (error) {
-        console.warn(`FUTSCORES: falha ao consultar API-Football para a partida ${match.sofascoreId}.`, error);
-        return [match.id, null];
-      }
-    }));
+    const response = await api("/api/live-scores");
+    const events = Array.isArray(response?.events) ? response.events : [];
+    const byEventId = new Map(events.map((event) => [String(event.eventId), event]));
     let changed = false;
-    for (const [matchId, liveData] of results) {
+
+    for (const match of matches) {
+      const liveData = byEventId.get(String(match.sofascoreId));
       if (!liveData) continue;
-      const previous = state.liveScores[matchId];
+      const previous = state.liveScores[match.id];
       if (JSON.stringify(previous) !== JSON.stringify(liveData)) {
-        state.liveScores[matchId] = liveData;
+        state.liveScores[match.id] = liveData;
         changed = true;
       }
     }
     if (changed && state.tab === "picks" && !hasUnsubmittedPicks()) renderApp();
+  } catch (error) {
+    console.warn("FUTSCORES: falha na consulta em lote da API-Football.", error);
   } finally {
     liveScoreSyncInProgress = false;
   }
