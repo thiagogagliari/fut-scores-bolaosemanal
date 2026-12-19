@@ -630,13 +630,15 @@ function renderMatches() {
       <div class="match-row${showLiveScore ? " match-row-started" : ""}">
         <div class="team"><span class="team-crest-slot">${teamCrest(match.home)}</span><span class="team-name">${escapeText(match.home)}</span></div>
         ${hasFinalScore
-          ? `<div class="match-final-score"><strong>${match.homeResult} <i>×</i> ${match.awayResult}</strong></div>`
-          : showLiveScore && match.sofascoreId
-            ? `<div class="match-live-score${liveFinished ? " is-final" : ""}">
-                <span>${liveData ? escapeText(liveData.clockLabel || liveClock?.label || "PLACAR AO VIVO") : "PLACAR AO VIVO"}</span>
-                <strong>${liveData && liveData.homeScore !== null && liveData.awayScore !== null ? `${liveData.homeScore} <i>×</i> ${liveData.awayScore}` : "– × –"}</strong>
-              </div>`
-            : `<input class="score-input" type="number" min="0" max="20" inputmode="numeric" aria-label="Palpite de gols do ${escapeText(match.home)}" value="${homePick}" ${locked ? "disabled" : ""}>
+          ? `<div class="match-final-score"><strong>${match.homeResult} <span>×</span> ${match.awayResult}</strong></div>`
+          : liveFinished && liveData?.homeScore !== null && liveData?.awayScore !== null
+            ? `<div class="match-final-score"><strong>${liveData.homeScore} <span>×</span> ${liveData.awayScore}</strong></div>`
+            : showLiveScore && match.sofascoreId
+              ? `<div class="match-live-score">
+                  <span>${liveData ? escapeText(liveData.clockLabel || liveClock?.label || "PLACAR AO VIVO") : "PLACAR AO VIVO"}</span>
+                  <strong>${liveData && liveData.homeScore !== null && liveData.awayScore !== null ? `${liveData.homeScore} <span>×</span> ${liveData.awayScore}` : "– × –"}</strong>
+                </div>`
+              : `<input class="score-input" type="number" min="0" max="20" inputmode="numeric" aria-label="Palpite de gols do ${escapeText(match.home)}" value="${homePick}" ${locked ? "disabled" : ""}>
               <span class="score-separator">×</span>
               <input class="score-input" type="number" min="0" max="20" inputmode="numeric" aria-label="Palpite de gols do ${escapeText(match.away)}" value="${awayPick}" ${locked ? "disabled" : ""}>`}
         <div class="team"><span class="team-crest-slot">${teamCrest(match.away)}</span><span class="team-name">${escapeText(match.away)}</span></div>
