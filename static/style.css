@@ -274,11 +274,11 @@ a { color: inherit; text-decoration: none; }
 .match-status.halftime { color: #ff5964; }
 .match-status.finished { color: #59aaff; }
 .match-meta-scheduled .match-status { font-size: 10px; }
-.match-countdown { display: inline-flex; align-items: center; justify-content: center; padding: 5px 13px; border: 1px solid #296444; border-radius: 99px; background: #10251b; color: #86e9a6; font-size: 10px; font-weight: 800; font-variant-numeric: tabular-nums; text-align: center; }
+.match-countdown { display: inline-flex; align-items: center; justify-content: center; padding: 5px 10px; border: 1px solid #296444; border-radius: 99px; background: #10251b; color: #86e9a6; font-size: 14px; font-weight: 800; font-variant-numeric: tabular-nums; text-align: center; }
 .match-countdown.closed { border-color: #76522a; background: #2a2113; color: #f5d99e; }
 @keyframes live-pulse { 50% { opacity: .35; transform: scale(.72); } }
 @media (prefers-reduced-motion: reduce) { .match-status.live::before { animation: none; } }
-.match-points { display: grid; justify-items: center; gap: 7px; margin: 11px 0 0; padding-top: 10px; border-top: 1px solid #252f3d; color: #aeb9c8; font-size: 10px; text-align: center; }
+.match-points { display: grid; justify-items: center; gap: 7px; margin: 11px 0 0; padding-top: 10px; border-top: 1px solid #252f3d; color: #aeb9c8; font-size: 14px; text-align: center; }
 .match-criteria, .match-result-note { color: var(--muted); font-size: 10px; line-height: 1.5; }
 .match-card.exact-hit .match-points { border-top-color: #286c45; }
 .match-card.exact-hit .match-criteria { color: #a9e8bd; }
