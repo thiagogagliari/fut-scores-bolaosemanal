@@ -2182,6 +2182,7 @@ def make_state(
             for row in db.execute("SELECT * FROM teams ORDER BY name COLLATE NOCASE")
         ]
         available_round_rows = available_user_rounds(db, user_id)
+        user_wallet_balance_cents = wallet_balance_cents(db, user_id)
         available_competitions = []
         if user["role"] == "player":
             for item in db.execute(
@@ -2201,6 +2202,7 @@ def make_state(
                         "name": item["name"],
                         "season": item["season"],
                         "entryFeeCents": item["entry_fee_cents"],
+                        "walletBalanceCents": user_wallet_balance_cents,
                         "payoutPercentages": competition_payout_percentages(item),
                         "status": (
                             "paid"
@@ -3006,6 +3008,7 @@ def make_state(
                 for row in available_round_rows
             ],
             "availableCompetitions": available_competitions,
+            "walletBalanceCents": user_wallet_balance_cents,
             "notifications": notifications[:10],
             "finishedRound": finished_round_summary,
             "round": {
@@ -3143,9 +3146,10 @@ def make_admin_state() -> dict[str, object]:
         ]
         members = db.execute(
             """
-            SELECT id, name, email, team, is_blocked
-            FROM users WHERE role = 'player'
-            ORDER BY name COLLATE NOCASE
+            SELECT u.id, u.name, u.email, u.team, u.is_blocked,
+                   COALESCE((SELECT SUM(wt.amount_cents) FROM wallet_transactions wt WHERE wt.user_id = u.id), 0) AS wallet_balance_cents
+            FROM users u WHERE u.role = 'player'
+            ORDER BY u.name COLLATE NOCASE
             """
         ).fetchall()
         rounds_data = []
@@ -3435,12 +3439,14 @@ def make_admin_state() -> dict[str, object]:
                     "paid": payment_is_eligible(
                         bool(item["paid"]), item["paid_at"], deadline
                     ),
+                    "walletBalanceCents": int(item["wallet_balance_cents"] or 0),
                     "requestedAt": item["requested_at"],
                     "blocked": bool(item["is_blocked"]),
                 }
                 for item in db.execute(
                     """
                     SELECT u.id, u.name, u.team, u.email, u.is_blocked,
+                           COALESCE((SELECT SUM(wt.amount_cents) FROM wallet_transactions wt WHERE wt.user_id = u.id), 0) AS wallet_balance_cents,
                            cp.paid, cp.paid_at, cp.requested_at
                     FROM competition_participants cp
                     JOIN users u ON u.id = cp.user_id
@@ -4517,13 +4523,19 @@ class FutScoresHandler(BaseHTTPRequestHandler):
                     return
                 entry_reference = f"entry:competition:{competition_id}:{user_id}"
                 if paid and not old_paid:
-                    # If the wallet covers the fee, charge it automatically. If not,
-                    # preserve the existing admin-confirmed external-payment workflow.
-                    debit_wallet_for_entry(
+                    debited = debit_wallet_for_entry(
                         db, user_id, int(competition["entry_fee_cents"]), entry_reference,
                         f"Inscrição no bolão {competition['name']} {competition['season']}",
                         self._audit_actor[0],
                     )
+                    if not debited:
+                        available_cents = wallet_balance_cents(db, user_id)
+                        self._send(HTTPStatus.CONFLICT, {"error": (
+                            "Não é possível confirmar a inscrição: saldo insuficiente. "
+                            f"Disponível: R$ {available_cents / 100:.2f}; "
+                            f"necessário: R$ {int(competition['entry_fee_cents']) / 100:.2f}."
+                        )})
+                        return
                 elif not paid and old_paid:
                     db.execute(
                         "DELETE FROM wallet_transactions WHERE reference_key = ?",
@@ -4978,12 +4990,18 @@ class FutScoresHandler(BaseHTTPRequestHandler):
                     return
                 entry_reference = f"entry:round:{round_id}:{user_id}"
                 if paid and not old_paid:
-                    # If the wallet covers the fee, charge it automatically. If not,
-                    # preserve the existing admin-confirmed external-payment workflow.
-                    debit_wallet_for_entry(
+                    debited = debit_wallet_for_entry(
                         db, user_id, int(round_row["prize_cents"]), entry_reference,
                         f"Inscrição no bolão {round_row['name']}", self._audit_actor[0],
                     )
+                    if not debited:
+                        available_cents = wallet_balance_cents(db, user_id)
+                        self._send(HTTPStatus.CONFLICT, {"error": (
+                            "Não é possível confirmar a inscrição: saldo insuficiente. "
+                            f"Disponível: R$ {available_cents / 100:.2f}; "
+                            f"necessário: R$ {int(round_row['prize_cents']) / 100:.2f}."
+                        )})
+                        return
                 elif not paid and old_paid:
                     db.execute(
                         "DELETE FROM wallet_transactions WHERE reference_key = ?",
@@ -5542,7 +5560,7 @@ class FutScoresHandler(BaseHTTPRequestHandler):
             competition_id = int(participation_match.group(1))
             with connect_db() as db:
                 competition = db.execute(
-                    "SELECT id, name, season, status FROM competitions WHERE id = ?",
+                    "SELECT id, name, season, status, entry_fee_cents FROM competitions WHERE id = ?",
                     (competition_id,),
                 ).fetchone()
                 if competition is None:
@@ -5559,6 +5577,16 @@ class FutScoresHandler(BaseHTTPRequestHandler):
                         HTTPStatus.CONFLICT,
                         {"error": "As inscrições deste campeonato já foram encerradas."},
                     )
+                    return
+                available_cents = wallet_balance_cents(db, user["id"])
+                required_cents = int(competition["entry_fee_cents"])
+                if available_cents < required_cents:
+                    self._send(HTTPStatus.CONFLICT, {"error": (
+                        "Saldo insuficiente para solicitar participação. "
+                        f"Seu saldo é R$ {available_cents / 100:.2f}; "
+                        f"a inscrição custa R$ {required_cents / 100:.2f}. "
+                        "Adicione saldo à carteira via Pix e tente novamente."
+                    )})
                     return
                 db.execute(
                     """
@@ -5751,14 +5779,14 @@ class FutScoresHandler(BaseHTTPRequestHandler):
             with connect_db() as db:
                 round_row = (
                     db.execute(
-                        "SELECT id, scoring_version, competition_id FROM rounds "
+                        "SELECT id, scoring_version, competition_id, prize_cents FROM rounds "
                         "WHERE status = 'active' AND id = ?",
                         (requested_round_id,),
                     ).fetchone()
                     if requested_round_id is not None
                     else db.execute(
                         """
-                        SELECT id, scoring_version, competition_id FROM rounds
+                        SELECT id, scoring_version, competition_id, prize_cents FROM rounds
                         WHERE status = 'active'
                         ORDER BY CASE WHEN competition_id IS NULL THEN 0 ELSE 1 END,
                                  id DESC LIMIT 1
@@ -5815,6 +5843,20 @@ class FutScoresHandler(BaseHTTPRequestHandler):
                             deadline,
                         )
                     )
+                    if round_row["competition_id"] is None and not eligible:
+                        available_cents = wallet_balance_cents(db, user["id"])
+                        required_cents = int(round_row["prize_cents"] or 0)
+                        if available_cents < required_cents:
+                            self._send(
+                                HTTPStatus.CONFLICT,
+                                {"error": (
+                                    "Saldo insuficiente para participar desta rodada. "
+                                    f"Seu saldo é R$ {available_cents / 100:.2f}; "
+                                    f"a inscrição custa R$ {required_cents / 100:.2f}. "
+                                    "Adicione saldo à carteira para escolher o bônus 2×."
+                                )},
+                            )
+                            return
                     if (
                         round_row["competition_id"] is not None and not eligible
                     ) or (
@@ -5887,14 +5929,14 @@ class FutScoresHandler(BaseHTTPRequestHandler):
         with connect_db() as db:
             round_row = (
                 db.execute(
-                    "SELECT id, competition_id FROM rounds "
+                    "SELECT id, competition_id, prize_cents FROM rounds "
                     "WHERE id = ? AND status = 'active'",
                     (requested_round_id,),
                 ).fetchone()
                 if requested_round_id is not None
                 else db.execute(
                     """
-                    SELECT id, competition_id FROM rounds WHERE status = 'active'
+                    SELECT id, competition_id, prize_cents FROM rounds WHERE status = 'active'
                     ORDER BY CASE WHEN competition_id IS NULL THEN 0 ELSE 1 END,
                              id DESC LIMIT 1
                     """
@@ -5941,6 +5983,17 @@ class FutScoresHandler(BaseHTTPRequestHandler):
                     },
                 )
                 return
+            if round_row["competition_id"] is None and not user_eligible:
+                required_cents = int(round_row["prize_cents"])
+                available_cents = wallet_balance_cents(db, user["id"])
+                if available_cents < required_cents:
+                    self._send(HTTPStatus.CONFLICT, {"error": (
+                        "Saldo insuficiente para participar deste bolão. "
+                        f"Seu saldo é R$ {available_cents / 100:.2f}; "
+                        f"a inscrição custa R$ {required_cents / 100:.2f}. "
+                        "Adicione saldo à carteira via Pix para enviar seus palpites."
+                    )})
+                    return
             if (
                 deadline is not None
                 and match_has_started(deadline)

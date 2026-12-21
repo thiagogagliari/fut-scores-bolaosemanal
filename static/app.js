@@ -97,25 +97,27 @@ function renderPoolSelector() {
 function renderCompetitionJoinPanel() {
   const competitions = state.data.availableCompetitions || [];
   if (!competitions.length) return "";
-  const payment = state.pixPayment || {};
+  const walletBalance = Number(state.data.walletBalanceCents || 0);
   return `<section class="competition-signup-list" aria-label="Inscrições para campeonatos">
     ${competitions.map((competition) => {
       const stateLabel = {
         open: "Inscrições abertas",
-        requested: "Aguardando confirmação do pagamento",
+        requested: "Aguardando confirmação da inscrição",
         paid: "Inscrição confirmada",
       }[competition.status];
+      const fee = Number(competition.entryFeeCents || 0);
+      const enoughBalance = walletBalance >= fee;
       return `<article class="panel competition-signup-card">
         <div><p class="eyebrow">${stateLabel}</p><h2>${escapeText(competition.name)} · ${escapeText(competition.season)}</h2>
-          <p>Pagamento único de <strong>${formatCurrency(competition.entryFeeCents)}</strong> para toda a temporada. Após a taxa administrativa de 10%, o prêmio líquido é dividido em ${competition.payoutPercentages.map((percent) => `${percent}%`).join(" / ")} para as posições.</p>
-          ${competition.status !== "paid" && competition.entryOpen
-    ? `${payment.qrImageData ? `<img class="pix-payment-qr" src="${escapeText(payment.qrImageData)}" alt="QR Code Pix da inscrição">` : ""}
-              ${payment.pixKey ? `<div class="pix-payment-key"><div><span>Chave Pix · informe ${formatCurrency(competition.entryFeeCents)}</span><code>${escapeText(payment.pixKey)}</code></div><button class="save-button" type="button" data-copy-pix="${escapeText(payment.pixKey)}">Copiar chave Pix</button></div>` : ""}
-              <p class="competition-signup-payment-note">${payment.pixKey || payment.qrImageData ? "Faça a transferência do valor indicado e solicite sua participação; a administração confirmará a inscrição manualmente." : "Solicite a participação e consulte a administração para obter os dados de pagamento."}</p>`
-    : ""}
+          <p>Pagamento único de <strong>${formatCurrency(fee)}</strong> para toda a temporada. Após a taxa administrativa de 15%, o prêmio líquido é dividido em ${competition.payoutPercentages.map((percent) => `${percent}%`).join(" / ")} para as posições.</p>
+          ${competition.status === "open" && competition.entryOpen
+            ? `<p class="competition-signup-payment-note">Saldo da sua carteira: <strong>${formatCurrency(walletBalance)}</strong>. ${enoughBalance ? "Seu saldo é suficiente; o valor será descontado quando a administração confirmar sua inscrição." : `Faltam ${formatCurrency(fee - walletBalance)} para solicitar participação. Adicione saldo à carteira via Pix.`}</p>`
+            : ""}
         </div>
         ${competition.status === "open" && competition.entryOpen
-          ? `<button class="save-button" type="button" data-join-competition="${competition.id}">Solicitar participação</button>`
+          ? enoughBalance
+            ? `<button class="save-button" type="button" data-join-competition="${competition.id}">Solicitar participação</button>`
+            : `<button class="member-action" type="button" data-tab="wallet">Adicionar saldo</button>`
           : competition.status === "open"
             ? `<span class="competition-signup-status">Inscrições encerradas</span>`
             : `<span class="competition-signup-status">${stateLabel}</span>`}
@@ -584,20 +586,21 @@ function renderRoundHero() {
 function renderPaymentOptions() {
   if (state.user.role === "admin") return "";
   const round = state.data.round;
-  const payment = state.pixPayment || {};
   if (round.competitionId) return "";
   if (!round.id || round.status !== "active" || round.paymentPaid || !round.paymentOpen) {
     return "";
   }
-  return `<section class="panel pix-payment-panel">
-    <div class="panel-heading"><div><h2>Pague sua participação via Pix</h2>
-      <span class="subtle">Valor desta rodada: <strong>${formatCurrency(round.prizeCents)}</strong></span></div></div>
-    ${payment.qrImageData ? `<img class="pix-payment-qr" src="${escapeText(payment.qrImageData)}" alt="QR Code Pix do bolão">` : ""}
-    ${payment.pixKey ? `<div class="pix-payment-key"><div><span>Chave Pix</span><code>${escapeText(payment.pixKey)}</code></div>
-      <button class="save-button" type="button" data-copy-pix="${escapeText(payment.pixKey)}">Copiar chave Pix</button></div>` : ""}
-    ${payment.qrImageData || payment.pixKey
-      ? `<p class="pix-payment-note">No aplicativo do banco, escaneie o QR Code ou use a chave Pix e informe ${formatCurrency(round.prizeCents)}. No bolão semanal, 10% do arrecadado é destinado à administração e o restante compõe o prêmio da rodada. A administração conferirá o pagamento manualmente.</p>`
-      : `<p class="empty-note">Os dados para pagamento ainda não foram configurados. Entre em contato com a administração do bolão.</p>`}
+  const balance = Number(state.data.walletBalanceCents || 0);
+  const fee = Number(round.prizeCents || 0);
+  const enoughBalance = balance >= fee;
+  return `<section class="panel pix-payment-panel wallet-entry-panel">
+    <div class="panel-heading"><div><h2>Inscrição pela carteira</h2>
+      <span class="subtle">Valor desta rodada: <strong>${formatCurrency(fee)}</strong></span></div></div>
+    <p>Saldo disponível: <strong>${formatCurrency(balance)}</strong>.</p>
+    ${enoughBalance
+      ? `<p class="wallet-entry-available">Seu saldo é suficiente. Ao confirmar sua participação, a administração descontará automaticamente o valor da inscrição.</p>`
+      : `<p class="wallet-entry-insufficient">Saldo insuficiente. Para participar deste bolão, adicione ${formatCurrency(fee - balance)} à sua carteira antes de enviar os palpites.</p>`}
+    <button class="save-button" type="button" data-tab="wallet">${enoughBalance ? "Ver minha carteira" : "Adicionar saldo via Pix"}</button>
   </section>`;
 }
 
@@ -689,7 +692,11 @@ function renderMatches() {
   return `<div class="match-list">${matches.map((match) => {
     const round = state.data.round;
     const started = match.started;
-    const locked = match.cancelled || state.data.round.status === "finished" || started || state.data.round.picksLocked;
+    const needsWeeklyWalletEntry = state.user.role !== "admin"
+      && !round.competitionId && !round.paymentPaid && Number(round.prizeCents || 0) > 0;
+    const walletInsufficient = needsWeeklyWalletEntry
+      && Number(state.data.walletBalanceCents || 0) < Number(round.prizeCents || 0);
+    const locked = match.cancelled || state.data.round.status === "finished" || started || state.data.round.picksLocked || walletInsufficient;
     const hasFinalScore = !match.cancelled && match.homeResult !== null && match.awayResult !== null;
     const showLiveScore = started && !match.cancelled;
     const liveData = state.liveScores?.[match.id] || null;
@@ -713,6 +720,8 @@ function renderMatches() {
         ? liveClock?.halftime
           ? { label: "Intervalo", className: "halftime" }
           : { label: liveClock ? `Ao vivo · ${liveClock.label}` : "Ao vivo", className: "live" }
+        : walletInsufficient
+          ? { label: "Saldo insuficiente", className: "closed" }
         : state.data.round.picksLocked
           ? { label: "Fora da disputa", className: "closed" }
         : locked
@@ -740,6 +749,7 @@ function renderMatches() {
     const canChooseBoost = round.status === "active"
       && !round.boostLocked
       && !match.started
+      && !walletInsufficient
       && (round.paymentOpen || round.eligible);
     const boostControl = round.scoringVersion >= 2
       ? match.pickBoosted
@@ -757,6 +767,8 @@ function renderMatches() {
       : started ? ""
       : match.pick
       ? "Palpite salvo"
+      : walletInsufficient
+        ? "Adicione saldo à carteira para participar desta rodada"
       : state.data.round.picksLocked
         ? "Prazo de pagamento encerrado · não elegível nesta rodada"
       : locked ? "Sem palpite neste jogo"
@@ -970,6 +982,9 @@ function renderFinishedRoundAnnouncement() {
 
 function renderPicks() {
   const round = state.data.round;
+  const weeklyWalletInsufficient = state.user.role !== "admin"
+    && !round.competitionId && !round.paymentPaid && Number(round.prizeCents || 0) > 0
+    && Number(state.data.walletBalanceCents || 0) < Number(round.prizeCents || 0);
   const openMatches = round.matches.filter((match) =>
     round.status === "active" && !round.picksLocked && !match.started && !match.cancelled);
   const completed = openMatches.filter((match) => match.pick).length;
@@ -985,6 +1000,7 @@ function renderPicks() {
         : "Não há jogos abertos para palpites";
   return `<div>
     ${round.picksLocked ? `<p class="round-picks-locked" role="status">O prazo de pagamento terminou no início do primeiro jogo válido. Você pode acompanhar a rodada e a classificação, mas não pode palpitar nesta rodada.</p>` : ""}
+    ${weeklyWalletInsufficient ? `<p class="round-picks-locked wallet-entry-insufficient" role="alert">Seu saldo é ${formatCurrency(state.data.walletBalanceCents || 0)} e a inscrição custa ${formatCurrency(round.prizeCents)}. Adicione saldo para liberar os palpites. <button class="save-button" type="button" data-tab="wallet">Adicionar saldo à carteira</button></p>` : ""}
     <div class="content-grid">
       <section class="panel">
         <div class="panel-heading pick-panel-heading"><div><h2>Meus palpites</h2><span class="subtle">Cada jogo é salvo automaticamente quando os dois placares forem preenchidos.</span>
@@ -1553,7 +1569,7 @@ function renderAdmin() {
   const pixPaymentPanel = `
     <section class="panel admin-round-panel">
       <div class="panel-heading"><div><h2>Pagamento do bolão via Pix</h2>
-        <span class="subtle">Configure a chave Pix e envie o QR Code estático sem valor predefinido. No bolão semanal o participante informa o valor da rodada; no campeonato, o valor é a inscrição única da temporada. A confirmação é manual.</span></div></div>
+        <span class="subtle">Configure a chave Pix e o QR Code para depósitos na carteira. O usuário solicita o crédito e, após sua aprovação, utiliza o saldo para pagar a inscrição nos bolões.</span></div></div>
       <form class="pix-admin-form" id="admin-pix-form">
         <label>Chave Pix<input name="pixKey" maxlength="140" value="${escapeText(paymentSettings.pixKey || "")}" placeholder="CPF, e-mail, telefone ou chave aleatória"></label>
         <label>Imagem do QR Code<input name="qrImage" type="file" accept="image/png,image/jpeg,image/webp">
@@ -1625,8 +1641,8 @@ function renderAdmin() {
             <strong>Solicitações e pagamentos da inscrição</strong>
             ${competition.participants.length
               ? competition.participants.map((participant) => `<label class="competition-participant-row${participant.blocked ? " member-blocked" : ""}">
-                  <span><b>${escapeText(participant.name)}</b><small>${escapeText(participant.team)} · ${participant.paid ? "Confirmado e elegível" : "Aguardando confirmação"}</small></span>
-                  <input type="checkbox" data-competition-payment="${competition.id}:${participant.id}" aria-label="Confirmar inscrição de ${escapeText(participant.name)}" ${participant.paid ? "checked" : ""} ${!competition.entryOpen || competition.status !== "active" || participant.blocked ? "disabled" : ""}>
+                  <span><b>${escapeText(participant.name)}</b><small>${escapeText(participant.team)} · Carteira: ${formatCurrency(participant.walletBalanceCents || 0)} · ${participant.paid ? "Confirmado e elegível" : "Aguardando confirmação"}</small></span>
+                  <input type="checkbox" data-competition-payment="${competition.id}:${participant.id}" aria-label="Confirmar inscrição de ${escapeText(participant.name)}" ${participant.paid ? "checked" : ""} ${!competition.entryOpen || competition.status !== "active" || participant.blocked || (!participant.paid && Number(participant.walletBalanceCents || 0) < Number(competition.entryFeeCents || 0)) ? "disabled" : ""}>
                 </label>`).join("")
               : `<p class="empty-note">Ainda não há solicitações de participação.</p>`}
           </div>
@@ -1743,6 +1759,8 @@ function renderAdmin() {
       <label>Descrição<input name="description" maxlength="180" value="Crédito manual do administrador" required></label>
       <button class="save-button" type="submit">Adicionar crédito</button>
     </form>
+    <h3>Saldo de todos os participantes (${members.length})</h3>
+    <div class="wallet-balance-list">${members.map((member) => `<article class="wallet-balance-row${member.is_blocked ? " member-blocked" : ""}"><span><strong>${escapeText(member.name)}${member.is_blocked ? " · Bloqueado" : ""}</strong><small>${escapeText(member.email)}</small></span><b>${formatCurrency(member.wallet_balance_cents || 0)}</b></article>`).join("") || `<p class="empty-note">Nenhum participante cadastrado.</p>`}</div>
     <h3>Depósitos Pix aguardando aprovação (${(state.adminData.walletPendingDeposits || []).length})</h3>
     ${(state.adminData.walletPendingDeposits || []).length ? `<div class="wallet-deposit-list">${state.adminData.walletPendingDeposits.map((deposit) => `<article class="wallet-admin-deposit"><span><strong>${escapeText(deposit.name)} · ${formatCurrency(deposit.amountCents)}</strong><small>${escapeText(deposit.email)} · ${new Date(deposit.createdAt).toLocaleString("pt-BR")}</small><small>Referência: ${escapeText(deposit.paymentReference || "Não informada")}</small></span><div><button class="save-button" type="button" data-wallet-approve="${deposit.id}">Aprovar</button><button class="delete-button" type="button" data-wallet-reject="${deposit.id}">Recusar</button></div></article>`).join("")}</div>` : `<p class="empty-note">Nenhum depósito aguardando análise.</p>`}
   </section>`;
@@ -1800,16 +1818,19 @@ function renderAdmin() {
 function renderMemberList(members, selected, emptyMessage) {
   return `<div class="admin-members">${members.map((member) => `<div class="admin-member-row${member.is_blocked ? " member-blocked" : ""}">
     ${teamCrest(member.team, "admin-crest")}
-    <span class="admin-member-copy"><strong>${escapeText(member.name)}${member.is_blocked ? " · Bloqueado" : ""}</strong><small>${escapeText(member.email)} · ${escapeText(member.team)}</small></span>
+    <span class="admin-member-copy"><strong>${escapeText(member.name)}${member.is_blocked ? " · Bloqueado" : ""}</strong><small>${escapeText(member.email)} · ${escapeText(member.team)} · Carteira: ${formatCurrency(member.wallet_balance_cents || 0)}</small></span>
     ${selected ? (() => {
       const participant = selected.participants.find((item) => item.id === member.id);
       const paid = selected.paidUserIds.includes(member.id);
+      const sufficientBalance = Number(member.wallet_balance_cents || 0) >= Number(selected.prizeCents || 0);
       return `<span class="payment-state${paid ? " paid" : " unpaid"}">${paid
         ? "Pago · concorrendo"
-        : participant?.hasPicks
-          ? `Palpitou (${participant.pickCount}) · sem pagamento`
-          : "Pendente · fora da disputa"}</span>
-        <input type="checkbox" data-payment="${member.id}" aria-label="Confirmar pagamento de ${escapeText(member.name)}" ${paid ? "checked" : ""} ${!paid && !selected.paymentOpen ? "disabled" : ""}>`;
+        : !sufficientBalance
+          ? `Saldo insuficiente · ${participant?.hasPicks ? `${participant.pickCount} palpite(s)` : "sem inscrição"}`
+          : participant?.hasPicks
+            ? `Palpitou (${participant.pickCount}) · aguardando confirmação`
+            : "Pendente · fora da disputa"}</span>
+        <input type="checkbox" data-payment="${member.id}" aria-label="Confirmar pagamento de ${escapeText(member.name)}" ${paid ? "checked" : ""} ${!paid && (!selected.paymentOpen || !sufficientBalance) ? "disabled" : ""}>`;
     })() : ""}
     <button class="member-action" type="button" data-block-member="${member.id}" data-blocked="${member.is_blocked ? "true" : "false"}">${member.is_blocked ? "Desbloquear" : "Bloquear"}</button>
     <button class="delete-button" type="button" data-delete-member="${member.id}">Excluir</button>

@@ -28,6 +28,8 @@ class AdminApiTests(unittest.TestCase):
         cls.base_url = f"http://127.0.0.1:{cls.server.server_port}"
         cls.admin_cookie = cls.login("admin@futscores.com", "admin123")
         cls.player_cookie = cls.login("torcedor@futscores.com", "torcida123")
+        seeded_player_id = cls.request_json("/api/state", cookie=cls.player_cookie)[1]["user"]["id"]
+        cls.credit_test_wallet(seeded_player_id)
 
     @classmethod
     def tearDownClass(cls):
@@ -51,12 +53,24 @@ class AdminApiTests(unittest.TestCase):
         )
         try:
             with urlopen(request) as response:
-                return response.status, json.loads(response.read())
+                status, payload = response.status, json.loads(response.read())
         except HTTPError as error:
             try:
-                return error.code, json.loads(error.read())
+                status, payload = error.code, json.loads(error.read())
             finally:
                 error.close()
+        if path == "/api/register" and status == 200:
+            cls.credit_test_wallet(payload["user"]["id"])
+        return status, payload
+
+    @classmethod
+    def credit_test_wallet(cls, user_id, amount_cents=1_000_000):
+        with app.connect_db() as db:
+            db.execute(
+                "INSERT INTO wallet_transactions(user_id, amount_cents, kind, description, reference_key) "
+                "VALUES (?, ?, 'manual_credit', 'Crédito de teste', ?) ON CONFLICT DO NOTHING",
+                (user_id, amount_cents, f"test-fixture:auto-credit:{user_id}"),
+            )
 
     @classmethod
     def login(cls, email, password):
@@ -2911,12 +2925,140 @@ class AdminApiTests(unittest.TestCase):
             app.DB_PATH = original_path
 
 
+    def test_insufficient_wallet_blocks_participation_and_admin_can_see_all_balances(self):
+        status, registered = self.request_json(
+            "/api/register",
+            "POST",
+            {
+                "name": "Sem saldo",
+                "email": "sem-saldo-participacao@example.com",
+                "password": "senhaSegura123",
+                "team": "Santos",
+            },
+        )
+        self.assertEqual(status, 200)
+        user_id = registered["user"]["id"]
+        player_cookie = self.login("sem-saldo-participacao@example.com", "senhaSegura123")
+        with app.connect_db() as db:
+            db.execute("DELETE FROM wallet_transactions WHERE user_id = ?", (user_id,))
+
+        status, weekly = self.request_json(
+            "/api/admin/rounds",
+            "POST",
+            {"name": "Sem saldo semanal", "dateRange": "Teste", "prizeCents": 500},
+            self.admin_cookie,
+        )
+        self.assertEqual(status, 201)
+        round_id = weekly["id"]
+        status, match = self.request_json(
+            f"/api/admin/rounds/{round_id}/matches",
+            "POST",
+            {
+                "home": "Palmeiras",
+                "away": "Santos",
+                "startsAt": (datetime.now(timezone.utc) + timedelta(days=2)).isoformat(),
+            },
+            self.admin_cookie,
+        )
+        self.assertEqual(status, 201)
+
+        status, error = self.request_json(
+            "/api/boost",
+            "PUT",
+            {"roundId": round_id, "matchId": match["id"]},
+            player_cookie,
+        )
+        self.assertEqual(status, 409)
+        self.assertIn("Saldo insuficiente", error["error"])
+
+        status, error = self.request_json(
+            "/api/picks",
+            "PUT",
+            {"picks": [{"matchId": match["id"], "home": 1, "away": 0}]},
+            player_cookie,
+        )
+        self.assertEqual(status, 409)
+        self.assertIn("Saldo insuficiente", error["error"])
+        status, error = self.request_json(
+            f"/api/admin/payments/{round_id}/{user_id}",
+            "PUT",
+            {"paid": True},
+            self.admin_cookie,
+        )
+        self.assertEqual(status, 409)
+        self.assertIn("saldo insuficiente", error["error"].lower())
+        with app.connect_db() as db:
+            self.assertIsNone(db.execute(
+                "SELECT 1 FROM payments WHERE round_id = ? AND user_id = ? AND paid = 1",
+                (round_id, user_id),
+            ).fetchone())
+            self.assertEqual(app.wallet_balance_cents(db, user_id), 0)
+
+        status, competition = self.request_json(
+            "/api/admin/competitions",
+            "POST",
+            {"name": "Torneio sem saldo", "season": "2027", "roundCount": 1, "entryFeeCents": 1000, "payoutPercentages": [100]},
+            self.admin_cookie,
+        )
+        self.assertEqual(status, 201)
+        competition_id = competition["id"]
+        status, error = self.request_json(
+            f"/api/competitions/{competition_id}/participation",
+            "POST",
+            {},
+            player_cookie,
+        )
+        self.assertEqual(status, 409)
+        self.assertIn("Saldo insuficiente", error["error"])
+        with app.connect_db() as db:
+            self.assertIsNone(db.execute(
+                "SELECT 1 FROM competition_participants WHERE competition_id = ? AND user_id = ?",
+                (competition_id, user_id),
+            ).fetchone())
+            db.execute(
+                "INSERT INTO competition_participants(competition_id, user_id, paid) VALUES (?, ?, 0)",
+                (competition_id, user_id),
+            )
+        status, error = self.request_json(
+            f"/api/admin/competitions/{competition_id}/participants/{user_id}",
+            "PUT",
+            {"paid": True},
+            self.admin_cookie,
+        )
+        self.assertEqual(status, 409)
+        self.assertIn("saldo insuficiente", error["error"].lower())
+        with app.connect_db() as db:
+            pending = db.execute(
+                "SELECT paid FROM competition_participants WHERE competition_id = ? AND user_id = ?",
+                (competition_id, user_id),
+            ).fetchone()
+            self.assertEqual(pending["paid"], 0)
+
+        _, admin_state = self.request_json("/api/admin", cookie=self.admin_cookie)
+        admin_member = next(item for item in admin_state["members"] if item["id"] == user_id)
+        self.assertEqual(admin_member["wallet_balance_cents"], 0)
+
+        self.credit_test_wallet(user_id, 500)
+        _, updated_admin_state = self.request_json("/api/admin", cookie=self.admin_cookie)
+        updated_member = next(item for item in updated_admin_state["members"] if item["id"] == user_id)
+        self.assertEqual(updated_member["wallet_balance_cents"], 500)
+        status, _ = self.request_json(
+            f"/api/admin/payments/{round_id}/{user_id}",
+            "PUT",
+            {"paid": True},
+            self.admin_cookie,
+        )
+        self.assertEqual(status, 200)
+        with app.connect_db() as db:
+            self.assertEqual(app.wallet_balance_cents(db, user_id), 0)
+
     def test_wallet_entry_debit_is_idempotent_and_never_overdraws(self):
         with app.connect_db() as db:
             player = db.execute(
                 "SELECT id FROM users WHERE email = ?", ("torcedor@futscores.com",)
             ).fetchone()
             user_id = int(player["id"])
+            db.execute("DELETE FROM wallet_transactions WHERE user_id = ?", (user_id,))
             db.execute(
                 "INSERT INTO wallet_transactions(user_id, amount_cents, kind, description, reference_key) "
                 "VALUES (?, 1000, 'manual_credit', 'Crédito de teste', ?)",

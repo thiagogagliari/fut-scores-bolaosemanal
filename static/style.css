@@ -973,3 +973,16 @@ a { color: inherit; text-decoration: none; }
 .wallet-admin-deposit>div{display:flex;gap:8px;flex-wrap:wrap}
 .wallet-admin-deposit .save-button,.wallet-admin-deposit .delete-button{padding:8px 12px}
 @media(max-width:650px){.wallet-hero{align-items:stretch;flex-direction:column;padding:20px}.wallet-balance{min-width:0}.wallet-deposit-form,.wallet-manual-credit-form{grid-template-columns:1fr}.wallet-deposit-form button,.wallet-manual-credit-form button{grid-column:auto;width:100%}.wallet-pix-details{align-items:flex-start;flex-direction:column}.wallet-admin-deposit{align-items:flex-start;flex-direction:column}.wallet-transaction,.wallet-deposit-row{align-items:flex-start}.wallet-transaction>b{white-space:nowrap}}
+
+/* Carteira administrativa: saldos individuais e orientação de inscrição */
+.wallet-balance-list{display:grid;gap:8px;margin:12px 0 22px}
+.wallet-balance-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 14px;border:1px solid var(--border-color,rgba(255,255,255,.09));border-radius:12px;background:rgba(255,255,255,.025)}
+.wallet-balance-row span{display:grid;gap:3px;min-width:0}
+.wallet-balance-row strong{overflow-wrap:anywhere}
+.wallet-balance-row small{color:var(--muted,#9aa5b1);overflow-wrap:anywhere}
+.wallet-balance-row>b{white-space:nowrap;font-variant-numeric:tabular-nums}
+.wallet-entry-insufficient{color:#ffb5b5}
+.wallet-entry-available{color:#9de5b0}
+.wallet-entry-panel{display:grid;gap:10px}
+.competition-signup-payment-note{margin-top:10px}
+@media(max-width:560px){.wallet-balance-row{align-items:flex-start}.wallet-balance-row>b{font-size:.95rem}}
