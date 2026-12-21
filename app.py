@@ -4960,6 +4960,8 @@ class FutScoresHandler(BaseHTTPRequestHandler):
                                 "roundStatus": round_row["status"],
                                 "id": match["id"], "startsAt": match["starts_at"],
                                 "home": match["home_team"], "away": match["away_team"],
+                                "homeCrestUrl": crest_by_team.get(str(match["home_team"] or "").strip().casefold()),
+                                "awayCrestUrl": crest_by_team.get(str(match["away_team"] or "").strip().casefold()),
                                 "homeResult": match["home_result"], "awayResult": match["away_result"],
                                 "cancelled": bool(match["cancelled"]), "tournament": match["tournament"] or "",
                             })
@@ -5047,7 +5049,7 @@ class FutScoresHandler(BaseHTTPRequestHandler):
                         "positionPrizes": position_prizes,
                         "participantCount": eligible_count, "roundCount": 1,
                         "rounds": [{"id": round_row["id"], "name": round_row["name"], "number": 1, "status": round_row["status"], "dateRange": round_row["date_range"]}],
-                        "matches": [{"id": m["id"], "startsAt": m["starts_at"], "home": m["home_team"], "away": m["away_team"], "homeResult": m["home_result"], "awayResult": m["away_result"], "cancelled": bool(m["cancelled"]), "tournament": m["tournament"] or "", "roundName": round_row["name"], "roundStatus": round_row["status"]} for m in rows],
+                        "matches": [{"id": m["id"], "startsAt": m["starts_at"], "home": m["home_team"], "away": m["away_team"], "homeCrestUrl": crest_by_team.get(str(m["home_team"] or "").strip().casefold()), "awayCrestUrl": crest_by_team.get(str(m["away_team"] or "").strip().casefold()), "homeResult": m["home_result"], "awayResult": m["away_result"], "cancelled": bool(m["cancelled"]), "tournament": m["tournament"] or "", "roundName": round_row["name"], "roundStatus": round_row["status"]} for m in rows],
                         "standings": [{"id": x["id"], "rank": x["rank"], "name": x["name"], "teamCrestUrl": crest_by_team.get(str(x.get("team") or "").strip().casefold()), "points": x["points"], "exact": x["exact"], "outcomeCorrect": x["outcomeCorrect"], "payoutCents": x.get("payoutCents", 0)} for x in standings],
                     }
             self._send(HTTPStatus.OK, detail)

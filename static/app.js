@@ -322,9 +322,9 @@ function renderPublicDetail() {
     const score = match.cancelled ? "Anulado" : hasResult ? `${match.homeResult} × ${match.awayResult}` : "Aguardando jogo";
     return `<article class="round-result-match public-detail-match">
       <div class="round-result-match-title"><div class="round-result-teams">
-        <span class="round-result-team"><strong>${escapeText(match.home)}</strong></span>
+        <span class="round-result-team">${match.homeCrestUrl && /^https?:\/\//i.test(match.homeCrestUrl) ? `<img class="team-crest round-result-crest" src="${escapeText(match.homeCrestUrl)}" alt="Escudo do ${escapeText(match.home)}" loading="lazy" referrerpolicy="no-referrer" onerror="this.replaceWith(document.createTextNode('⚽'))">` : teamCrest(match.home, "round-result-crest")}<strong>${escapeText(match.home)}</strong></span>
         <strong class="round-result-final-score">${escapeText(score)}</strong>
-        <span class="round-result-team"><strong>${escapeText(match.away)}</strong></span>
+        <span class="round-result-team">${match.awayCrestUrl && /^https?:\/\//i.test(match.awayCrestUrl) ? `<img class="team-crest round-result-crest" src="${escapeText(match.awayCrestUrl)}" alt="Escudo do ${escapeText(match.away)}" loading="lazy" referrerpolicy="no-referrer" onerror="this.replaceWith(document.createTextNode('⚽'))">` : teamCrest(match.away, "round-result-crest")}<strong>${escapeText(match.away)}</strong></span>
       </div></div>
       <small class="round-result-match-meta">${escapeText(formatKickoff(match.startsAt))}${match.tournament ? ` · ${escapeText(match.tournament)}` : ""}${match.roundName ? ` · ${escapeText(match.roundName)}` : ""}</small>
     </article>`;
