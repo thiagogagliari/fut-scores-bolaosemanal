@@ -329,7 +329,13 @@ function renderPublicDetail() {
       <small class="round-result-match-meta">${escapeText(formatKickoff(match.startsAt))}${match.tournament ? ` · ${escapeText(match.tournament)}` : ""}${match.roundName ? ` · ${escapeText(match.roundName)}` : ""}</small>
     </article>`;
   }).join("");
-  const standings = (detail.standings || []).map((entry) => `<div class="public-standing-row"><span>${entry.rank}º</span>${entry.teamCrestUrl ? `<img class="public-standing-crest" src="${escapeText(entry.teamCrestUrl)}" alt="Escudo do time de ${escapeText(entry.name)}" loading="lazy" onerror="this.style.display='none'">` : `<span class="public-standing-crest-fallback" aria-hidden="true">⚽</span>`}<strong>${escapeText(entry.name)}</strong><b>${entry.points} pts</b><small>${entry.exact} exato(s) · ${entry.outcomeCorrect || 0} resultado(s) correto(s)</small></div>`).join("");
+  const standings = (detail.standings || []).map((entry) => {
+    const podiumClass = entry.rank <= 3 ? ` public-standing-podium-${["", "gold", "silver", "bronze"][entry.rank]}` : "";
+    const payout = Number(entry.payoutCents || 0) > 0
+      ? `<span class="public-standing-prize">${detail.prizePoolIsActual ? "Recebido" : "Previsto"}: <strong>${formatCurrency(entry.payoutCents)}</strong></span>`
+      : "";
+    return `<div class="public-standing-row${podiumClass}"><span class="public-standing-rank">${entry.rank}º</span>${entry.teamCrestUrl ? `<img class="public-standing-crest" src="${escapeText(entry.teamCrestUrl)}" alt="Escudo do time de ${escapeText(entry.name)}" loading="lazy" onerror="this.style.display='none'">` : `<span class="public-standing-crest-fallback" aria-hidden="true">⚽</span>`}<div class="public-standing-info"><strong>${escapeText(entry.name)}</strong><small>${entry.exact} exato(s) · ${entry.outcomeCorrect || 0} resultado(s) correto(s)</small>${payout}</div><b>${entry.points} pts</b></div>`;
+  }).join("");
   const prizeRows = (detail.positionPrizes || []).map((prize) => `<span>${prize.place}º lugar<strong>${formatCurrency(prize.amountCents || 0)}</strong></span>`).join("");
   const roundOptions = rounds.map((round) => `<option value="${round.number || 1}" ${String(state.publicDetailRound) === String(round.number || 1) ? "selected" : ""}>${escapeText(round.name)}</option>`).join("");
   app.innerHTML = `<header class="public-header"><a class="brand" href="/" data-public-home>FUT<span>//</span>SCORES</a>
