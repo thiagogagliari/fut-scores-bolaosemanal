@@ -1,6 +1,6 @@
 const app = document.querySelector("#app");
 const toastRegion = document.querySelector("#toast-region");
-const state = { user: null, data: null, liveScores: {}, adminData: null, pixPayment: null, teams: [], tab: "picks", selectedMember: null, playerProfileId: null, selectedStandingRound: null, selectedPoolRoundId: null, compareOpen: false, selectedHistory: null, historyQuery: "", selectedAdminRound: null, selectedAdminCompetition: "all", adminLists: { members: { query: "", page: 1 }, teams: { query: "", page: 1 }, tournaments: { query: "", page: 1 } }, register: false };
+const state = { user: null, data: null, liveScores: {}, adminData: null, pixPayment: null, teams: [], tab: "picks", selectedMember: null, playerProfileId: null, selectedStandingRound: null, selectedPoolRoundId: null, compareOpen: false, selectedHistory: null, historyQuery: "", selectedAdminRound: null, selectedAdminCompetition: "all", adminLists: { members: { query: "", page: 1 }, teams: { query: "", page: 1 }, tournaments: { query: "", page: 1 } }, register: false, publicCatalog: null, publicFilter: "active", authVisible: false };
 let stateSyncTimer = null;
 let stateSyncInProgress = false;
 let matchClockTimer = null;
@@ -242,13 +242,66 @@ function showMatchReminderNotifications(notifications, roundId = state.data.roun
   toast(actionAlerts.join(" · "));
 }
 
+function renderPublicHome() {
+  stopMatchClockTimer();
+  const catalog = state.publicCatalog || { competitions: [], weeklyRounds: [] };
+  const allItems = [
+    ...catalog.competitions.map((item) => ({ ...item, kind: "competition" })),
+    ...catalog.weeklyRounds.map((item) => ({ ...item, kind: "weekly" })),
+  ];
+  const filtered = allItems.filter((item) => state.publicFilter === "all" || item.status === state.publicFilter);
+  const activeCount = allItems.filter((item) => item.status === "active").length;
+  const finishedCount = allItems.filter((item) => item.status === "finished").length;
+  const cards = filtered.map((item) => {
+    const title = item.kind === "competition" ? `${item.name} · ${item.season}` : item.name;
+    const subtitle = item.kind === "competition"
+      ? `${item.createdRounds} de ${item.roundCount} rodadas cadastradas · ${item.participantCount} participantes`
+      : `${item.dateRange} · ${item.matchCount} jogos · ${item.participantCount} participantes`;
+    const fee = item.entryFeeCents ? formatCurrency(item.entryFeeCents) : "A definir";
+    const detail = item.kind === "competition"
+      ? `${item.finishedRounds} rodada(s) encerrada(s) de ${item.roundCount}`
+      : item.status === "finished" ? "Bolão encerrado" : "Inscrições e palpites pelo acesso de participante";
+    const initials = String(item.name || "FS").split(/\s+/).slice(0, 2).map((part) => part[0]).join("").toUpperCase();
+    return `<article class="public-pool-card ${item.status === "finished" ? "is-finished" : "is-active"}">
+      <div class="public-pool-mark" aria-hidden="true">${escapeText(initials || "FS")}</div>
+      <div class="public-pool-info"><span class="public-pool-status ${item.status}">${item.status === "finished" ? "Encerrado" : "Ativo"}</span>
+        <h3>${escapeText(title)}</h3><p>${escapeText(subtitle)}</p><small>${escapeText(detail)}</small></div>
+      <div class="public-pool-meta"><span>Entrada</span><strong>${fee}</strong><button type="button" class="public-pool-action" data-public-login>${item.status === "finished" ? "Ver resultados" : "Ver bolão"} <span>→</span></button></div>
+    </article>`;
+  }).join("");
+  app.innerHTML = `<header class="public-header"><a class="brand" href="/">FUT<span>//</span>SCORES</a>
+    <div class="public-header-actions"><button class="public-login-link" type="button" data-public-auth="login">Entrar</button><button class="primary-button public-register-link" type="button" data-public-auth="register">Criar conta</button></div></header>
+    <main class="public-home page-wrap"><section class="public-hero"><div><p class="eyebrow">Temporadas · Campeonatos · Bolões</p>
+      <h1>Seu futebol.<br><span>Seu palpite.</span><br>Sua disputa.</h1>
+      <p>Acompanhe os bolões ativos, consulte temporadas encerradas e participe das próximas disputas do FUTSCORES.</p>
+      <button class="hero-cta" type="button" data-public-auth="register">Quero participar <span>→</span></button></div>
+      <div class="public-hero-stats"><div><strong>${activeCount}</strong><span>Bolões ativos</span></div><div><strong>${finishedCount}</strong><span>Encerrados</span></div></div></section>
+      <section class="public-catalog"><div class="public-catalog-heading"><div><p class="eyebrow">Explore as disputas</p><h2>Bolões do FUTSCORES</h2><p>Escolha um campeonato ou consulte os resultados de temporadas anteriores.</p></div>
+      <div class="public-filters" role="group" aria-label="Filtrar bolões">
+        <button type="button" data-public-filter="active" class="${state.publicFilter === "active" ? "active" : ""}">Ativos</button>
+        <button type="button" data-public-filter="finished" class="${state.publicFilter === "finished" ? "active" : ""}">Encerrados</button>
+        <button type="button" data-public-filter="all" class="${state.publicFilter === "all" ? "active" : ""}">Todos</button></div></div>
+      <div class="public-pool-list">${cards || `<div class="public-empty"><strong>Nenhum bolão encontrado</strong><span>Não há bolões nesta categoria no momento.</span></div>`}</div></section>
+      <section class="public-bottom-cta"><div><p class="eyebrow">Faça parte da disputa</p><h2>Entre para o FUTSCORES</h2><p>Crie seu perfil para enviar palpites, acompanhar sua pontuação e disputar premiações.</p></div><button class="primary-button" type="button" data-public-auth="register">Criar meu perfil</button></section>
+    </main><footer class="footer"><span>FUTSCORES</span><span>Feito para quem vive futebol ⚽</span></footer>`;
+  app.querySelectorAll("[data-public-filter]").forEach((button) => button.addEventListener("click", () => {
+    state.publicFilter = button.dataset.publicFilter;
+    renderPublicHome();
+  }));
+  app.querySelectorAll("[data-public-auth], [data-public-login]").forEach((button) => button.addEventListener("click", () => {
+    state.register = button.dataset.publicAuth === "register";
+    state.authVisible = true;
+    renderAuth();
+  }));
+}
+
 function renderAuth() {
   stopMatchClockTimer();
   const register = state.register;
   app.innerHTML = `
     <main class="auth-page">
       <section class="auth-hero">
-        <a class="brand" href="/" aria-label="Fut Scores — início">FUT<span>//</span>SCORES</a>
+        <a class="brand" href="/" aria-label="Fut Scores — início">FUT<span>//</span>SCORES</a><button class="auth-back-home" type="button" data-back-public>← Ver bolões disponíveis</button>
         <div class="hero-copy">
           <p class="eyebrow">Seu futebol vale mais</p>
           <h1>Palpite.<br><span>Pontue.</span><br><em>E ganhe.</em></h1>
@@ -287,6 +340,10 @@ function renderAuth() {
     </main>`;
 
   bindPhoneMask(app);
+  app.querySelector("[data-back-public]")?.addEventListener("click", () => {
+    state.authVisible = false;
+    renderPublicHome();
+  });
   app.querySelectorAll("[data-mode]").forEach((button) => {
     button.addEventListener("click", () => {
       state.register = button.dataset.mode === "register";
@@ -498,39 +555,35 @@ function renderRules(scoringVersion = state.data.round.scoringVersion) {
   </aside>`;
 }
 
+async function fetchLiveScoreEvent(eventId) {
+  return api(`/api/live-score/${encodeURIComponent(eventId)}`);
+}
+
 async function syncLiveScoreEvents() {
   if (!state.user || !state.data?.round?.matches || liveScoreSyncInProgress) return;
   if (document.visibilityState === "hidden") return;
-
-  // Only selected matches whose scheduled kickoff has passed are eligible.
-  // Finished/cancelled matches are excluded; when none remain, no API call is made.
-  const matches = state.data.round.matches.filter((match) =>
-    match.sofascoreId &&
-    match.started &&
-    !match.cancelled &&
-    !["finished", "cancelled"].includes(state.liveScores?.[match.id]?.statusType)
-  );
+  const matches = state.data.round.matches.filter((match) => match.sofascoreId && match.started && !match.cancelled && !(["finished", "cancelled"].includes(state.liveScores?.[match.id]?.statusType)));
   if (!matches.length) return;
-
   liveScoreSyncInProgress = true;
   try {
-    const response = await api("/api/live-scores");
-    const events = Array.isArray(response?.events) ? response.events : [];
-    const byEventId = new Map(events.map((event) => [String(event.eventId), event]));
+    const results = await Promise.all(matches.map(async (match) => {
+      try {
+        return [match.id, await fetchLiveScoreEvent(match.sofascoreId)];
+      } catch (error) {
+        console.warn(`FUTSCORES: falha ao consultar API-Football para a partida ${match.sofascoreId}.`, error);
+        return [match.id, null];
+      }
+    }));
     let changed = false;
-
-    for (const match of matches) {
-      const liveData = byEventId.get(String(match.sofascoreId));
+    for (const [matchId, liveData] of results) {
       if (!liveData) continue;
-      const previous = state.liveScores[match.id];
+      const previous = state.liveScores[matchId];
       if (JSON.stringify(previous) !== JSON.stringify(liveData)) {
-        state.liveScores[match.id] = liveData;
+        state.liveScores[matchId] = liveData;
         changed = true;
       }
     }
     if (changed && state.tab === "picks" && !hasUnsubmittedPicks()) renderApp();
-  } catch (error) {
-    console.warn("FUTSCORES: falha na consulta em lote da API-Football.", error);
   } finally {
     liveScoreSyncInProgress = false;
   }
@@ -630,15 +683,13 @@ function renderMatches() {
       <div class="match-row${showLiveScore ? " match-row-started" : ""}">
         <div class="team"><span class="team-crest-slot">${teamCrest(match.home)}</span><span class="team-name">${escapeText(match.home)}</span></div>
         ${hasFinalScore
-          ? `<div class="match-final-score"><strong>${match.homeResult} <span>×</span> ${match.awayResult}</strong></div>`
-          : liveFinished && liveData?.homeScore !== null && liveData?.awayScore !== null
-            ? `<div class="match-final-score"><strong>${liveData.homeScore} <span>×</span> ${liveData.awayScore}</strong></div>`
-            : showLiveScore && match.sofascoreId
-              ? `<div class="match-live-score">
-                  <span>${liveData ? escapeText(liveData.clockLabel || liveClock?.label || "PLACAR AO VIVO") : "PLACAR AO VIVO"}</span>
-                  <strong>${liveData && liveData.homeScore !== null && liveData.awayScore !== null ? `${liveData.homeScore} <span>×</span> ${liveData.awayScore}` : "– × –"}</strong>
-                </div>`
-              : `<input class="score-input" type="number" min="0" max="20" inputmode="numeric" aria-label="Palpite de gols do ${escapeText(match.home)}" value="${homePick}" ${locked ? "disabled" : ""}>
+          ? `<div class="match-final-score"><strong>${match.homeResult} <i>×</i> ${match.awayResult}</strong></div>`
+          : showLiveScore && match.sofascoreId
+            ? `<div class="match-live-score${liveFinished ? " is-final" : ""}">
+                <span>${liveData ? escapeText(liveData.clockLabel || liveClock?.label || "PLACAR AO VIVO") : "PLACAR AO VIVO"}</span>
+                <strong>${liveData && liveData.homeScore !== null && liveData.awayScore !== null ? `${liveData.homeScore} <i>×</i> ${liveData.awayScore}` : "– × –"}</strong>
+              </div>`
+            : `<input class="score-input" type="number" min="0" max="20" inputmode="numeric" aria-label="Palpite de gols do ${escapeText(match.home)}" value="${homePick}" ${locked ? "disabled" : ""}>
               <span class="score-separator">×</span>
               <input class="score-input" type="number" min="0" max="20" inputmode="numeric" aria-label="Palpite de gols do ${escapeText(match.away)}" value="${awayPick}" ${locked ? "disabled" : ""}>`}
         <div class="team"><span class="team-crest-slot">${teamCrest(match.away)}</span><span class="team-name">${escapeText(match.away)}</span></div>
@@ -2523,8 +2574,16 @@ async function start() {
     }
     renderApp();
   } catch (error) {
-    if (error.message !== "Entre na sua conta para continuar.") toast(error.message, true);
-    renderAuth();
+    try {
+      const catalog = await api("/api/public/boloes");
+      state.publicCatalog = catalog;
+      state.user = null;
+      state.data = null;
+      renderPublicHome();
+    } catch (catalogError) {
+      if (error.message !== "Entre na sua conta para continuar.") toast(catalogError.message, true);
+      renderAuth();
+    }
   }
 }
 

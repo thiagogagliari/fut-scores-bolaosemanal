@@ -274,11 +274,11 @@ a { color: inherit; text-decoration: none; }
 .match-status.halftime { color: #ff5964; }
 .match-status.finished { color: #59aaff; }
 .match-meta-scheduled .match-status { font-size: 10px; }
-.match-countdown { display: inline-flex; align-items: center; justify-content: center; padding: 5px 10px; border: 1px solid #296444; border-radius: 99px; background: #10251b; color: #86e9a6; font-size: 14px; font-weight: 800; font-variant-numeric: tabular-nums; text-align: center; }
+.match-countdown { display: inline-flex; align-items: center; justify-content: center; padding: 5px 10px; border: 1px solid #296444; border-radius: 99px; background: #10251b; color: #86e9a6; font-size: 10px; font-weight: 800; font-variant-numeric: tabular-nums; text-align: center; }
 .match-countdown.closed { border-color: #76522a; background: #2a2113; color: #f5d99e; }
 @keyframes live-pulse { 50% { opacity: .35; transform: scale(.72); } }
 @media (prefers-reduced-motion: reduce) { .match-status.live::before { animation: none; } }
-.match-points { display: grid; justify-items: center; gap: 7px; margin: 11px 0 0; padding-top: 10px; border-top: 1px solid #252f3d; color: #aeb9c8; font-size: 14px; text-align: center; }
+.match-points { display: grid; justify-items: center; gap: 7px; margin: 11px 0 0; padding-top: 10px; border-top: 1px solid #252f3d; color: #aeb9c8; font-size: 10px; text-align: center; }
 .match-criteria, .match-result-note { color: var(--muted); font-size: 10px; line-height: 1.5; }
 .match-card.exact-hit .match-points { border-top-color: #286c45; }
 .match-card.exact-hit .match-criteria { color: #a9e8bd; }
@@ -806,8 +806,88 @@ a { color: inherit; text-decoration: none; }
 
 .match-final-score strong {
   color: var(--green);
-  font-size: 31px;
+  font-size: 20px;
   font-variant-numeric: tabular-nums;
 }
 
 
+
+/* Catálogo público de bolões — FUTSCORES 2027 */
+.public-header { position: sticky; z-index: 20; top: 0; min-height: 72px; display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 0 max(24px, calc((100% - 1160px) / 2)); border-bottom: 1px solid #202735; background: #090d14ed; backdrop-filter: blur(16px); }
+.public-header-actions { display: flex; align-items: center; gap: 12px; }
+.public-login-link { padding: 10px 15px; border: 1px solid #2b3746; border-radius: 9px; background: transparent; color: #dbe4ee; font-size: 12px; font-weight: 800; }
+.public-register-link { width: auto; min-height: 40px; padding: 0 16px; font-size: 12px; }
+.public-home { margin-top: 28px; }
+.public-hero { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) 260px; align-items: end; gap: 32px; min-height: 330px; padding: clamp(26px, 5vw, 58px); overflow: hidden; border: 1px solid #263747; border-radius: 22px; background: radial-gradient(ellipse at 85% 15%, #10ed791c, transparent 42%), linear-gradient(125deg, #151f2b, #0e141e 70%); }
+.public-hero::after { position: absolute; right: 11%; top: -120px; width: 360px; height: 360px; border: 1px solid #10ed7920; border-radius: 50%; box-shadow: 0 0 0 35px #10ed7908, 0 0 0 75px #10ed7905; content: ""; pointer-events: none; }
+.public-hero > div:first-child { position: relative; z-index: 1; max-width: 650px; }
+.public-hero .eyebrow, .public-catalog .eyebrow, .public-bottom-cta .eyebrow { margin: 0; }
+.public-hero h1 { margin: 15px 0; font-size: clamp(42px, 6vw, 68px); line-height: .98; letter-spacing: -2px; text-transform: uppercase; }
+.public-hero h1 span { color: var(--green); }
+.public-hero > div:first-child > p:not(.eyebrow) { max-width: 520px; color: #b2bdcc; font-size: 14px; line-height: 1.7; }
+.public-hero .hero-cta { margin-top: 12px; }
+.public-hero-stats { position: relative; z-index: 1; display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.public-hero-stats > div { display: grid; gap: 5px; padding: 18px; border: 1px solid #344453; border-radius: 13px; background: #0a111bd9; }
+.public-hero-stats strong { color: var(--green); font-size: 30px; }
+.public-hero-stats span { color: #aab6c5; font-size: 11px; }
+.public-catalog { margin-top: 38px; }
+.public-catalog-heading { display: flex; align-items: end; justify-content: space-between; gap: 22px; margin-bottom: 17px; }
+.public-catalog-heading h2, .public-bottom-cta h2 { margin: 7px 0; font-size: 25px; }
+.public-catalog-heading p:not(.eyebrow), .public-bottom-cta p:not(.eyebrow) { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.6; }
+.public-filters { display: flex; gap: 5px; padding: 4px; border: 1px solid #252e3b; border-radius: 10px; background: #111722; }
+.public-filters button { padding: 9px 13px; border: 0; border-radius: 7px; background: transparent; color: #aeb9c8; font-size: 11px; font-weight: 800; }
+.public-filters button.active { background: #24313d; color: #fff; box-shadow: inset 0 -2px var(--green); }
+.public-pool-list { display: grid; gap: 11px; }
+.public-pool-card { display: grid; grid-template-columns: 58px minmax(0, 1fr) 150px; align-items: center; gap: 17px; padding: 17px 19px; border: 1px solid #293545; border-radius: 15px; background: linear-gradient(120deg, #141d29, #101721); }
+.public-pool-card.is-finished { border-color: #29313d; background: #101620; }
+.public-pool-mark { display: grid; width: 54px; height: 54px; place-items: center; border: 1px solid #3b6b55; border-radius: 14px; background: linear-gradient(145deg, #1a3a2c, #101c19); color: #a4f5c4; font-size: 16px; font-weight: 900; letter-spacing: -1px; }
+.public-pool-card.is-finished .public-pool-mark { border-color: #46515f; background: #1a222e; color: #c1cbd8; }
+.public-pool-info { min-width: 0; }
+.public-pool-status { display: inline-block; margin-bottom: 5px; color: var(--green); font-size: 9px; font-weight: 900; letter-spacing: 1px; text-transform: uppercase; }
+.public-pool-status.finished { color: #aab6c5; }
+.public-pool-info h3 { margin: 0 0 5px; font-size: 16px; }
+.public-pool-info p, .public-pool-info small { display: block; margin: 0; color: #aab6c5; font-size: 11px; line-height: 1.5; }
+.public-pool-info small { margin-top: 4px; color: #758398; font-size: 10px; }
+.public-pool-meta { display: grid; justify-items: end; gap: 4px; }
+.public-pool-meta > span { color: #8d9aac; font-size: 10px; }
+.public-pool-meta > strong { color: #f4f7fb; font-size: 17px; }
+.public-pool-action { display: inline-flex; align-items: center; gap: 8px; margin-top: 5px; padding: 8px 11px; border: 1px solid #286347; border-radius: 8px; background: #10251c; color: #a9f6c7; font-size: 10px; font-weight: 800; }
+.public-pool-action span { color: var(--green); font-size: 15px; }
+.public-empty { display: grid; justify-items: center; gap: 6px; padding: 45px 20px; border: 1px dashed #354152; border-radius: 14px; color: #dce4ee; }
+.public-empty span { color: var(--muted); font-size: 12px; }
+.public-bottom-cta { display: flex; align-items: center; justify-content: space-between; gap: 22px; margin-top: 28px; padding: 24px 27px; border: 1px solid #2b4b3d; border-radius: 15px; background: linear-gradient(110deg, #10251c, #111923); }
+.public-bottom-cta .primary-button { width: auto; min-width: 155px; }
+.auth-back-home { display: inline-flex; margin-top: 18px; padding: 8px 0; border: 0; background: transparent; color: #9eabba; font-size: 12px; }
+.auth-back-home:hover { color: var(--green); }
+@media (max-width: 760px) {
+  .public-header { min-height: 62px; padding: 0 16px; }
+  .public-header .brand { font-size: 19px; }
+  .public-register-link { min-height: 36px; padding: 0 11px; }
+  .public-home { width: calc(100% - 28px); margin-top: 15px; }
+  .public-hero { grid-template-columns: 1fr; gap: 22px; min-height: 0; padding: 25px 20px; border-radius: 17px; }
+  .public-hero h1 { font-size: clamp(39px, 11vw, 54px); }
+  .public-hero > div:first-child > p:not(.eyebrow) { font-size: 12px; }
+  .public-hero-stats { max-width: 100%; }
+  .public-hero-stats > div { padding: 12px 14px; }
+  .public-hero-stats strong { font-size: 24px; }
+  .public-catalog { margin-top: 28px; }
+  .public-catalog-heading { align-items: flex-start; flex-direction: column; gap: 14px; }
+  .public-catalog-heading h2 { font-size: 22px; }
+  .public-filters { width: 100%; }
+  .public-filters button { flex: 1; }
+  .public-pool-card { grid-template-columns: 46px minmax(0, 1fr); gap: 11px; padding: 13px; }
+  .public-pool-mark { width: 44px; height: 44px; border-radius: 11px; font-size: 13px; }
+  .public-pool-info h3 { font-size: 13px; line-height: 1.35; }
+  .public-pool-info p { font-size: 10px; }
+  .public-pool-meta { grid-column: 2; display: flex; align-items: center; justify-content: space-between; justify-items: initial; padding-top: 8px; border-top: 1px solid #26313f; }
+  .public-pool-meta > span { display: none; }
+  .public-pool-meta > strong { font-size: 14px; }
+  .public-pool-action { margin: 0; }
+  .public-bottom-cta { align-items: stretch; flex-direction: column; padding: 20px; }
+  .public-bottom-cta .primary-button { width: 100%; }
+}
+@media (max-width: 390px) {
+  .public-header-actions { gap: 6px; }
+  .public-login-link { padding: 9px; }
+  .public-register-link { padding: 0 9px; font-size: 11px; }
+}

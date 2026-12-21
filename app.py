@@ -887,85 +887,6 @@ LIVE_SCORE_CACHE: dict[str, tuple[float, dict[str, object]]] = {}
 LIVE_SCORE_CACHE_TTL = 45
 
 
-
-def normalize_apifootball_event(event: dict[str, object]) -> dict[str, object]:
-    event_id = str(event.get("match_id") or "")
-    raw_status = str(event.get("match_status") or "").strip()
-    normalized_status = raw_status.casefold()
-    finished_statuses = {"finished", "after et", "after pen.", "after pen", "ft", "aet", "pen"}
-    cancelled_statuses = {"cancelled", "canceled", "postponed", "abandoned", "awarded"}
-    if normalized_status in finished_statuses:
-        status_type, clock_label = "finished", "Finalizado"
-    elif normalized_status in cancelled_statuses:
-        status_type, clock_label = "cancelled", raw_status or "Partida indisponível"
-    elif normalized_status == "half time":
-        status_type, clock_label = "inprogress", "Intervalo"
-    elif re.fullmatch(r"\d{1,3}(?:\+\d{1,2})?", raw_status):
-        status_type, clock_label = "inprogress", f"{raw_status}'"
-    elif raw_status:
-        status_type, clock_label = "scheduled", raw_status
-    else:
-        status_type, clock_label = "scheduled", "Aguardando atualização"
-
-    def parse_score(value: object) -> int | None:
-        if value is None or str(value).strip() == "":
-            return None
-        try:
-            score = int(str(value).strip())
-        except ValueError:
-            return None
-        return score if 0 <= score <= 99 else None
-
-    return {
-        "eventId": int(event_id) if event_id.isdigit() else event_id,
-        "homeScore": parse_score(event.get("match_hometeam_score")),
-        "awayScore": parse_score(event.get("match_awayteam_score")),
-        "statusType": status_type,
-        "statusDescription": raw_status or "Aguardando atualização",
-        "clockLabel": clock_label,
-        "matchDate": event.get("match_date"),
-        "matchTime": event.get("match_time"),
-    }
-
-
-def fetch_apifootball_live_batch() -> list[dict[str, object]]:
-    """Fetch all live events in one API request; cached briefly to avoid duplicates."""
-    cache_key = "__live_batch__"
-    cached = LIVE_SCORE_CACHE.get(cache_key)
-    if cached and time.monotonic() - cached[0] < 45:
-        return list(cached[1].get("events", []))
-
-    widget_key = os.environ.get("APIFOOTBALL_WIDGET_KEY", "").strip()
-    if not widget_key:
-        raise RuntimeError("Integração API-Football não configurada no servidor.")
-    query = urlencode({
-        "action": "get_events",
-        "Widgetkey": widget_key,
-        "match_live": "1",
-        "timezone": "America/Sao_Paulo",
-        "withOutDetails": "true",
-    })
-    request = Request(
-        f"https://apiv3.apifootball.com/?{query}",
-        headers={"Accept": "application/json", "User-Agent": "FUTSCORES/1.0"},
-    )
-    try:
-        with urlopen(request, timeout=10) as response:
-            payload = json.loads(response.read().decode("utf-8"))
-    except HTTPError as exc:
-        raise RuntimeError(f"API-Football respondeu HTTP {exc.code}.") from None
-    except (URLError, TimeoutError, json.JSONDecodeError, UnicodeDecodeError):
-        raise RuntimeError("Não foi possível consultar a API-Football agora.") from None
-
-    events = payload if isinstance(payload, list) else ([payload] if isinstance(payload, dict) and payload.get("match_id") else [])
-    normalized = [
-        normalize_apifootball_event(event)
-        for event in events
-        if isinstance(event, dict) and str(event.get("match_id", "")).isdigit()
-    ]
-    LIVE_SCORE_CACHE[cache_key] = (time.monotonic(), {"events": normalized})
-    return normalized
-
 def fetch_apifootball_event(event_id: str) -> dict[str, object]:
     """Fetch one event from the legacy API-Football widget API.
 
@@ -1018,7 +939,48 @@ def fetch_apifootball_event(event_id: str) -> dict[str, object]:
     if event is None:
         raise RuntimeError("Partida não encontrada na conta API-Football. Confira o ID e a cobertura do plano.")
 
-    return normalize_apifootball_event(event)
+    raw_status = str(event.get("match_status") or "").strip()
+    normalized_status = raw_status.casefold()
+    finished_statuses = {"finished", "after et", "after pen.", "after pen", "ft", "aet", "pen"}
+    cancelled_statuses = {"cancelled", "canceled", "postponed", "abandoned", "awarded"}
+    if normalized_status in finished_statuses:
+        status_type = "finished"
+        clock_label = "Finalizado"
+    elif normalized_status in cancelled_statuses:
+        status_type = "cancelled"
+        clock_label = raw_status or "Partida indisponível"
+    elif normalized_status == "half time":
+        status_type = "inprogress"
+        clock_label = "Intervalo"
+    elif re.fullmatch(r"\d{1,3}(?:\+\d{1,2})?", raw_status):
+        status_type = "inprogress"
+        clock_label = f"{raw_status}'"
+    elif raw_status:
+        status_type = "scheduled"
+        clock_label = raw_status
+    else:
+        status_type = "scheduled"
+        clock_label = "Aguardando atualização"
+
+    def parse_score(value: object) -> int | None:
+        if value is None or str(value).strip() == "":
+            return None
+        try:
+            score = int(str(value).strip())
+        except ValueError:
+            return None
+        return score if 0 <= score <= 99 else None
+
+    return {
+        "eventId": int(event_id),
+        "homeScore": parse_score(event.get("match_hometeam_score")),
+        "awayScore": parse_score(event.get("match_awayteam_score")),
+        "statusType": status_type,
+        "statusDescription": raw_status or "Aguardando atualização",
+        "clockLabel": clock_label,
+        "matchDate": event.get("match_date"),
+        "matchTime": event.get("match_time"),
+    }
 
 
 def match_is_live(
@@ -4948,14 +4910,6 @@ class FutScoresHandler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         path = urlparse(self.path).path
-        if path == "/api/live-scores":
-            if self._require_user() is None:
-                return
-            try:
-                self._send(HTTPStatus.OK, {"events": fetch_apifootball_live_batch()})
-            except RuntimeError as exc:
-                self._send(HTTPStatus.BAD_GATEWAY, {"error": str(exc)})
-            return
         live_match = re.fullmatch(r"/api/live-score/(\d{1,12})", path)
         if live_match:
             if self._require_user() is None:
@@ -4966,6 +4920,61 @@ class FutScoresHandler(BaseHTTPRequestHandler):
                 self._send(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
             except RuntimeError as exc:
                 self._send(HTTPStatus.BAD_GATEWAY, {"error": str(exc)})
+            return
+        if path == "/api/public/boloes":
+            with connect_db() as db:
+                competitions = db.execute(
+                    """
+                    SELECT c.id, c.name, c.season, c.status, c.round_count,
+                           c.entry_fee_cents, c.prize_pool_cents,
+                           COUNT(DISTINCT r.id) AS created_rounds,
+                           COUNT(DISTINCT CASE WHEN r.status = 'finished' THEN r.id END) AS finished_rounds,
+                           COUNT(DISTINCT cp.user_id) AS participant_count
+                    FROM competitions c
+                    LEFT JOIN rounds r ON r.competition_id = c.id
+                    LEFT JOIN competition_participants cp ON cp.competition_id = c.id
+                    GROUP BY c.id
+                    ORDER BY CASE WHEN c.status = 'active' THEN 0 ELSE 1 END,
+                             c.season DESC, c.name COLLATE NOCASE
+                    """
+                ).fetchall()
+                weekly_rounds = db.execute(
+                    """
+                    SELECT r.id, r.name, r.date_range, r.status, r.prize_cents,
+                           COUNT(DISTINCT m.id) AS match_count,
+                           COUNT(DISTINCT p.user_id) AS participant_count
+                    FROM rounds r
+                    LEFT JOIN matches m ON m.round_id = r.id
+                    LEFT JOIN payments p ON p.round_id = r.id AND p.paid = 1
+                    WHERE r.competition_id IS NULL
+                    GROUP BY r.id
+                    ORDER BY r.id DESC
+                    """
+                ).fetchall()
+            self._send(HTTPStatus.OK, {
+                "competitions": [
+                    {
+                        "id": row["id"], "name": row["name"], "season": row["season"],
+                        "status": row["status"], "roundCount": row["round_count"],
+                        "createdRounds": row["created_rounds"],
+                        "finishedRounds": row["finished_rounds"],
+                        "entryFeeCents": row["entry_fee_cents"],
+                        "prizePoolCents": row["prize_pool_cents"],
+                        "participantCount": row["participant_count"],
+                    }
+                    for row in competitions
+                ],
+                "weeklyRounds": [
+                    {
+                        "id": row["id"], "name": row["name"],
+                        "dateRange": row["date_range"], "status": row["status"],
+                        "entryFeeCents": row["prize_cents"],
+                        "matchCount": row["match_count"],
+                        "participantCount": row["participant_count"],
+                    }
+                    for row in weekly_rounds
+                ],
+            })
             return
         if path == "/api/payment-info":
             if self._require_user():
