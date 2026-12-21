@@ -298,11 +298,21 @@ function renderPublicHome() {
     try {
       state.publicDetail = await api(`/api/public/boloes/${kind}/${encodeURIComponent(id)}`);
       state.publicDetailTab = "matches";
-      const availableRounds = state.publicDetail.rounds || [];
-      const latestRound = availableRounds.reduce((latest, round) =>
-        Number(round.number || 0) > Number(latest?.number || 0) ? round : latest, null);
-      state.publicDetailRound = state.publicDetail.kind === "competition" && latestRound
-        ? String(latestRound.number || 1) : "1";
+      const availableRounds = [...(state.publicDetail.rounds || [])].sort((a, b) =>
+        Number(a.number || 0) - Number(b.number || 0));
+      const detailMatches = state.publicDetail.matches || [];
+      // Abre na primeira rodada que ainda tenha jogos por disputar ou em andamento.
+      // Assim, antes do início do torneio a rodada 1 é selecionada; após seu
+      // encerramento, o filtro avança automaticamente para a próxima rodada.
+      const currentRound = availableRounds.find((round) => {
+        const roundMatches = detailMatches.filter((match) =>
+          String(match.roundNumber || 1) === String(round.number || 1));
+        return roundMatches.length > 0 && roundMatches.some((match) =>
+          !match.cancelled && !(match.homeResult !== null && match.homeResult !== undefined &&
+            match.awayResult !== null && match.awayResult !== undefined));
+      }) || availableRounds[availableRounds.length - 1];
+      state.publicDetailRound = state.publicDetail.kind === "competition" && currentRound
+        ? String(currentRound.number || 1) : "1";
       renderPublicDetail();
     } catch (error) { toast(error.message, true); }
   }));
