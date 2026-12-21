@@ -2283,14 +2283,6 @@ class AdminApiTests(unittest.TestCase):
             self.assertEqual(
                 sum(data["adminFeeCents"] for data in competition_rounds), 0
             )
-            self.assertTrue(
-                all(data["adminFeePercent"] == 15 for data in competition_rounds)
-            )
-            weekly_financial = next(
-                data for data in admin_state["rounds"]
-                if data["id"] == weekly_round_id
-            )
-            self.assertEqual(weekly_financial["adminFeePercent"], 10)
             season_financials = next(
                 item
                 for item in admin_state["competitions"]

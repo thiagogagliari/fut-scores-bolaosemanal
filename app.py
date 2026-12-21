@@ -299,7 +299,8 @@ POSTGRES_SCHEMA = (
         status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'finished')),
         prize_pool_cents BIGINT NOT NULL CHECK(prize_pool_cents >= 0),
         entry_fee_cents BIGINT NOT NULL DEFAULT 5000 CHECK(entry_fee_cents >= 0),
-        payout_percentages TEXT NOT NULL DEFAULT '[100]'
+        payout_percentages TEXT NOT NULL DEFAULT '[100]',
+        logo_data_url TEXT
     )""",
     """CREATE TABLE IF NOT EXISTS competition_participants (
         competition_id BIGINT NOT NULL REFERENCES competitions(id) ON DELETE CASCADE,
@@ -470,6 +471,8 @@ def create_postgres_schema(db: PostgresConnection) -> None:
         "ALTER TABLE competitions ADD COLUMN IF NOT EXISTS entry_fee_cents "
         "BIGINT NOT NULL DEFAULT 5000"
     )
+    db.execute("ALTER TABLE competitions ADD COLUMN IF NOT EXISTS logo_data_url TEXT")
+    db.execute("ALTER TABLE rounds ADD COLUMN IF NOT EXISTS logo_data_url TEXT")
     db.execute(
         "CREATE UNIQUE INDEX IF NOT EXISTS one_final_match_per_round "
         "ON matches (round_id) WHERE is_final = TRUE"
@@ -511,6 +514,7 @@ def create_sqlite_schema(db: sqlite3.Connection) -> None:
             prize_pool_cents INTEGER NOT NULL CHECK(prize_pool_cents >= 0),
             entry_fee_cents INTEGER NOT NULL DEFAULT 5000 CHECK(entry_fee_cents >= 0),
             payout_percentages TEXT NOT NULL DEFAULT '[100]',
+            logo_data_url TEXT,
             UNIQUE(name COLLATE NOCASE, season COLLATE NOCASE)
         );
         CREATE TABLE IF NOT EXISTS competition_participants (
@@ -531,7 +535,8 @@ def create_sqlite_schema(db: sqlite3.Connection) -> None:
             competition_id INTEGER REFERENCES competitions(id) ON DELETE SET NULL,
             competition_round_number INTEGER,
             admin_fee_percent INTEGER NOT NULL DEFAULT 0,
-            payout_percentages TEXT NOT NULL DEFAULT '[100]'
+            payout_percentages TEXT NOT NULL DEFAULT '[100]',
+            logo_data_url TEXT
         );
         CREATE TABLE IF NOT EXISTS tournaments (
             id INTEGER PRIMARY KEY,
@@ -674,6 +679,9 @@ def create_sqlite_schema(db: sqlite3.Connection) -> None:
     }
     if "paid_at" not in payment_columns:
         db.execute("ALTER TABLE payments ADD COLUMN paid_at TEXT")
+    competition_columns = {row["name"] for row in db.execute("PRAGMA table_info(competitions)")}
+    if "logo_data_url" not in competition_columns:
+        db.execute("ALTER TABLE competitions ADD COLUMN logo_data_url TEXT")
     round_columns = {row["name"] for row in db.execute("PRAGMA table_info(rounds)")}
     if "scoring_version" not in round_columns:
         db.execute(
@@ -696,6 +704,8 @@ def create_sqlite_schema(db: sqlite3.Connection) -> None:
         db.execute(
             "ALTER TABLE rounds ADD COLUMN payout_percentages TEXT NOT NULL DEFAULT '[100]'"
         )
+    if "logo_data_url" not in round_columns:
+        db.execute("ALTER TABLE rounds ADD COLUMN logo_data_url TEXT")
     match_columns = {row["name"] for row in db.execute("PRAGMA table_info(matches)")}
     if "is_final" not in match_columns:
         db.execute("ALTER TABLE matches ADD COLUMN is_final INTEGER NOT NULL DEFAULT 0")
@@ -714,6 +724,31 @@ def create_sqlite_schema(db: sqlite3.Connection) -> None:
         "CREATE UNIQUE INDEX IF NOT EXISTS competition_name_season_unique "
         "ON competitions (LOWER(name), LOWER(season))"
     )
+
+
+def normalize_pool_logo_data_url(value: object) -> str | None:
+    """Validate optional pool logo uploads (PNG/JPEG/WebP, max 512 KB)."""
+    if value in (None, ""):
+        return None
+    if not isinstance(value, str):
+        raise ValueError("Selecione uma logo PNG, JPG ou WebP válida.")
+    header, separator, encoded = value.partition(",")
+    match = re.fullmatch(r"data:(image/(?:png|jpeg|webp));base64", header, re.IGNORECASE)
+    if not separator or match is None:
+        raise ValueError("A logo deve estar no formato PNG, JPG ou WebP.")
+    try:
+        image_bytes = base64.b64decode(encoded, validate=True)
+    except (ValueError, binascii.Error) as exc:
+        raise ValueError("A imagem da logo está inválida.") from exc
+    if len(image_bytes) > 512_000:
+        raise ValueError("A logo deve ter no máximo 500 KB.")
+    mime = match.group(1).lower()
+    valid = ((mime == "image/png" and image_bytes.startswith(b"\x89PNG\r\n\x1a\n")) or
+             (mime == "image/jpeg" and image_bytes.startswith(b"\xff\xd8\xff")) or
+             (mime == "image/webp" and len(image_bytes) >= 12 and image_bytes[:4] == b"RIFF" and image_bytes[8:12] == b"WEBP"))
+    if not valid:
+        raise ValueError("O conteúdo do arquivo não corresponde ao formato da imagem.")
+    return f"data:{mime};base64,{base64.b64encode(image_bytes).decode('ascii')}"
 
 
 def normalize_pix_qr_data_url(value: object) -> str | None:
@@ -3021,6 +3056,7 @@ def make_state(
                     "id": competition["id"],
                     "name": competition["name"],
                     "season": competition["season"],
+                    "logoDataUrl": competition["logo_data_url"],
                     "roundCount": competition["round_count"],
                     "status": competition["status"],
                     "entryFeeCents": competition["entry_fee_cents"],
@@ -3272,6 +3308,7 @@ def make_admin_state() -> dict[str, object]:
                     "competitionName": (
                         competition["name"] if competition else None
                     ),
+                    "logoDataUrl": (competition["logo_data_url"] if competition else round_row["logo_data_url"]),
                     "competitionSeason": (
                         competition["season"] if competition else None
                     ),
@@ -3595,7 +3632,7 @@ class FutScoresHandler(BaseHTTPRequestHandler):
         try:
             length = int(self.headers.get("Content-Length", "0"))
             path = urlparse(self.path).path
-            max_length = 750_000 if path == "/api/admin/payment-settings" else 64_000
+            max_length = 750_000 if path in ("/api/admin/payment-settings", "/api/admin/competitions", "/api/admin/rounds") else 64_000
             if length <= 0 or length > max_length:
                 raise ValueError
             body = json.loads(self.rfile.read(length))
@@ -3785,6 +3822,11 @@ class FutScoresHandler(BaseHTTPRequestHandler):
             percentages = validate_payout_percentages(
                 body.get("payoutPercentages", [60, 30, 10])
             ) or None
+            try:
+                logo_data_url = normalize_pool_logo_data_url(body.get("logoDataUrl"))
+            except ValueError as exc:
+                self._send(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
             if not name or len(name) > 80 or not season or len(season) > 40:
                 self._send(
                     HTTPStatus.BAD_REQUEST,
@@ -3823,9 +3865,9 @@ class FutScoresHandler(BaseHTTPRequestHandler):
                         """
                         INSERT INTO competitions(
                             name, season, round_count, prize_pool_cents,
-                            entry_fee_cents, payout_percentages
+                            entry_fee_cents, payout_percentages, logo_data_url
                         )
-                        VALUES (?, ?, ?, 0, ?, ?) RETURNING id
+                        VALUES (?, ?, ?, 0, ?, ?, ?) RETURNING id
                         """,
                         (
                             name,
@@ -3833,6 +3875,7 @@ class FutScoresHandler(BaseHTTPRequestHandler):
                             round_count,
                             entry_fee_cents,
                             json.dumps(percentages),
+                            logo_data_url,
                         ),
                     )
                     competition_id = cursor.fetchone()[0]
@@ -3891,6 +3934,11 @@ class FutScoresHandler(BaseHTTPRequestHandler):
             prize_cents = body.get("prizeCents", 500)
             competition_id = body.get("competitionId")
             competition_round_number = body.get("competitionRoundNumber")
+            try:
+                submitted_logo_data_url = normalize_pool_logo_data_url(body.get("logoDataUrl"))
+            except ValueError as exc:
+                self._send(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
             if not name or len(name) > 50 or not date_range or len(date_range) > 50:
                 self._send(HTTPStatus.BAD_REQUEST, {"error": "Informe o nome e o período da rodada."})
                 return
@@ -3969,9 +4017,9 @@ class FutScoresHandler(BaseHTTPRequestHandler):
                     INSERT INTO rounds(
                         name, date_range, status, prize_cents, scoring_version,
                         competition_id, competition_round_number, admin_fee_percent,
-                        payout_percentages
+                        payout_percentages, logo_data_url
                     )
-                    VALUES (?, ?, 'active', ?, ?, ?, ?, ?, ?) RETURNING id
+                    VALUES (?, ?, 'active', ?, ?, ?, ?, ?, ?, ?) RETURNING id
                     """,
                     (
                         name,
@@ -3982,6 +4030,7 @@ class FutScoresHandler(BaseHTTPRequestHandler):
                         competition_round_number,
                         round_admin_fee_percent,
                         round_percentages,
+                        submitted_logo_data_url if competition_id is None else None,
                     ),
                 )
                 round_id = cursor.fetchone()[0]
@@ -5190,6 +5239,7 @@ class FutScoresHandler(BaseHTTPRequestHandler):
                     detail = {
                         "kind": "competition", "id": competition["id"],
                         "name": competition["name"], "season": competition["season"],
+                        "logoDataUrl": competition["logo_data_url"],
                         "status": competition["status"], "roundCount": competition["round_count"],
                         "entryFeeCents": competition["entry_fee_cents"],
                         "prizePoolCents": financials["prizePoolCents"],
@@ -5246,6 +5296,7 @@ class FutScoresHandler(BaseHTTPRequestHandler):
                         position_prizes.append({"place": place, "amountCents": sum(int(x.get("payoutCents", 0)) for x in winners_at_place), "winnerCount": len(winners_at_place)})
                     detail = {
                         "kind": "weekly", "id": round_row["id"], "name": round_row["name"],
+                        "logoDataUrl": round_row["logo_data_url"],
                         "season": round_row["date_range"], "status": round_row["status"],
                         "entryFeeCents": round_row["prize_cents"],
                         "prizePoolCents": prize_pool_cents,
@@ -5263,7 +5314,7 @@ class FutScoresHandler(BaseHTTPRequestHandler):
                 competitions = db.execute(
                     """
                     SELECT c.id, c.name, c.season, c.status, c.round_count,
-                           c.entry_fee_cents, c.prize_pool_cents,
+                           c.entry_fee_cents, c.prize_pool_cents, c.logo_data_url,
                            COUNT(DISTINCT r.id) AS created_rounds,
                            COUNT(DISTINCT CASE WHEN r.status = 'finished' THEN r.id END) AS finished_rounds,
                            COUNT(DISTINCT cp.user_id) AS participant_count
@@ -5277,7 +5328,7 @@ class FutScoresHandler(BaseHTTPRequestHandler):
                 ).fetchall()
                 weekly_rounds = db.execute(
                     """
-                    SELECT r.id, r.name, r.date_range, r.status, r.prize_cents,
+                    SELECT r.id, r.name, r.date_range, r.status, r.prize_cents, r.logo_data_url,
                            COUNT(DISTINCT m.id) AS match_count,
                            COUNT(DISTINCT p.user_id) AS participant_count
                     FROM rounds r
@@ -5297,6 +5348,7 @@ class FutScoresHandler(BaseHTTPRequestHandler):
                         "finishedRounds": row["finished_rounds"],
                         "entryFeeCents": row["entry_fee_cents"],
                         "prizePoolCents": row["prize_pool_cents"],
+                        "logoDataUrl": row["logo_data_url"],
                         "participantCount": row["participant_count"],
                     }
                     for row in competitions
@@ -5306,6 +5358,7 @@ class FutScoresHandler(BaseHTTPRequestHandler):
                         "id": row["id"], "name": row["name"],
                         "dateRange": row["date_range"], "status": row["status"],
                         "entryFeeCents": row["prize_cents"],
+                        "logoDataUrl": row["logo_data_url"],
                         "matchCount": row["match_count"],
                         "participantCount": row["participant_count"],
                     }

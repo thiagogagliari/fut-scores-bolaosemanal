@@ -263,7 +263,7 @@ function renderPublicHome() {
       : item.status === "finished" ? "Bolão encerrado" : "Inscrições e palpites pelo acesso de participante";
     const initials = String(item.name || "FS").split(/\s+/).slice(0, 2).map((part) => part[0]).join("").toUpperCase();
     return `<article class="public-pool-card ${item.status === "finished" ? "is-finished" : "is-active"}">
-      <div class="public-pool-mark" aria-hidden="true">${escapeText(initials || "FS")}</div>
+      <div class="public-pool-mark" aria-hidden="true">${item.logoDataUrl ? `<img src="${escapeText(item.logoDataUrl)}" alt="Logo de ${escapeText(title)}" loading="lazy">` : escapeText(initials || "FS")}</div>
       <div class="public-pool-info"><span class="public-pool-status ${item.status}">${item.status === "finished" ? "Encerrado" : "Ativo"}</span>
         <h3>${escapeText(title)}</h3><p>${escapeText(subtitle)}</p><small>${escapeText(detail)}</small></div>
       <div class="public-pool-meta"><span>Entrada</span><strong>${fee}</strong><button type="button" class="public-pool-action" data-public-detail="${item.kind}:${item.id}">${item.status === "finished" ? "Ver resultados" : "Ver bolão"} <span>→</span></button></div>
@@ -352,7 +352,7 @@ function renderPublicDetail() {
     <div class="public-header-actions"><button class="public-login-link" type="button" data-public-auth="login">Entrar</button><button class="primary-button public-register-link" type="button" data-public-auth="register">Criar conta</button></div></header>
     <main class="public-home page-wrap public-detail-page">
       <button type="button" class="auth-back-home" data-public-home>← Voltar aos bolões</button>
-      <section class="public-detail-hero"><p class="eyebrow">${detail.status === "finished" ? "Bolão encerrado" : "Bolão disponível"}</p><h1>${escapeText(detail.name)}${detail.kind === "competition" ? ` · ${escapeText(detail.season)}` : ""}</h1>
+      <section class="public-detail-hero">${detail.logoDataUrl ? `<img class="public-pool-detail-logo" src="${escapeText(detail.logoDataUrl)}" alt="Logo de ${escapeText(detail.name)}">` : ""}<p class="eyebrow">${detail.status === "finished" ? "Bolão encerrado" : "Bolão disponível"}</p><h1>${escapeText(detail.name)}${detail.kind === "competition" ? ` · ${escapeText(detail.season)}` : ""}</h1>
       <p>${detail.rounds.length} rodada(s) · ${detail.participantCount} participante(s)</p>
       <div class="public-detail-stats"><span>Inscrição<strong>${formatCurrency(detail.entryFeeCents || 0)}</strong></span><span>Premiação total${detail.prizePoolIsActual ? " (apurada)" : " (prevista)"}<strong>${formatCurrency(detail.prizePoolCents || 0)}</strong></span><span>Jogos<strong>${matches.length}</strong></span></div>
       <div class="public-prize-breakdown"><h3>Premiação por posição${detail.prizePoolIsActual ? " · valores registrados" : " · previsão"}</h3>${prizeRows || "<span>Premiação ainda não definida.</span>"}</div>
@@ -489,6 +489,22 @@ function formatMatchCardTime(iso) {
   });
 }
 
+function readPoolLogo(file) {
+  if (!file) return Promise.resolve(null);
+  if (!/[.]?(png|jpe?g|webp)$/i.test(file.name) && !["image/png", "image/jpeg", "image/webp"].includes(file.type)) {
+    return Promise.reject(new Error("A logo deve ser PNG, JPG ou WebP."));
+  }
+  if (!["image/png", "image/jpeg", "image/webp"].includes(file.type) || file.size > 512000) {
+    return Promise.reject(new Error("Selecione uma imagem PNG, JPG ou WebP de até 500 KB."));
+  }
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(new Error("Não foi possível ler a imagem selecionada."));
+    reader.readAsDataURL(file);
+  });
+}
+
 function formatCurrency(cents) {
   return new Intl.NumberFormat("pt-BR", {
     style: "currency",
@@ -547,10 +563,10 @@ function renderRoundHero() {
   const paid = round.paymentPaid;
   return `
     <section class="round-hero${paid ? " payment-paid" : ""}">
-      <div><p class="eyebrow">${escapeText(round.dateRange)}</p><h1>${escapeText(round.name)}</h1>
+      <div class="round-hero-main">${round.logoDataUrl ? `<img class="round-pool-logo" src="${escapeText(round.logoDataUrl)}" alt="Logo do bolão">` : ""}<div><p class="eyebrow">${escapeText(round.dateRange)}</p><h1>${escapeText(round.name)}</h1>
       <p class="round-subtitle">${matchCount} jogos · ${matches.filter((match) => match.pick).length} / ${matchCount} palpites · ${paidCount} participante(s) confirmado(s)</p>
       <p class="round-eligibility${paid ? " eligible" : " ineligible"}">${paid ? `Você está confirmado(a) e concorrendo ${isCompetition ? "nesta temporada." : "nesta rodada."}` : "Pagamento pendente: seus palpites não entram na disputa nem na classificação."}</p>
-      <div class="round-alerts" data-round-alerts role="status" aria-live="polite">${renderRoundActionAlerts(round)}</div></div>
+      <div class="round-alerts" data-round-alerts role="status" aria-live="polite">${renderRoundActionAlerts(round)}</div></div></div>
       <aside class="fee-card" data-fee-card>
         <div class="fee-head"><p class="fee-caption">Acumulado até agora</p><span class="fee-pill${paid ? " paid" : ""}">${paid ? "Pago" : "Pendente"}</span></div>
         <strong class="fee-total" data-fee-total>${totalCollected}</strong>
@@ -1580,17 +1596,18 @@ function renderAdmin() {
         <label>Número de rodadas<input name="roundCount" type="number" min="1" max="100" step="1" required value="38"></label>
         <label>Inscrição única por temporada (R$)<input name="entryFee" type="number" min="0" max="1000000" step="0.01" required value="50.00"></label>
         <label>Percentuais do prêmio líquido (somam 100%)<input name="payoutPercentages" required value="60,30,10" placeholder="60,30,10"></label>
+        <label>Logo do campeonato (opcional)<input name="logo" type="file" accept="image/png,image/jpeg,image/webp"><small>PNG, JPG ou WebP · até 500 KB. Aparece no catálogo e na página do bolão.</small></label>
         <button class="save-button" type="submit">Criar campeonato</button>
       </form>
-      <p class="admin-scoring-note">O administrador recebe 10% da arrecadação total da temporada. Os 90% restantes formam o prêmio líquido, distribuído ao final conforme os percentuais definidos. O padrão é 60% / 30% / 10% para 1º, 2º e 3º lugar.</p>
+      <p class="admin-scoring-note">O administrador recebe 15% do total arrecadado na temporada. Os 85% restantes formam o prêmio líquido, distribuído ao final conforme os percentuais definidos. O padrão é 60% / 30% / 10% para 1º, 2º e 3º lugar.</p>
       <div class="competition-admin-list">${competitions.map((competition) => {
         const complete = competition.completionIssues.length === 0;
         const confirmedCount = competition.participants.filter((participant) => participant.paid).length;
         return `<article class="competition-admin-item">
           <div class="competition-admin-summary">
-            <strong>${escapeText(competition.name)} · ${escapeText(competition.season)}</strong>
+            ${competition.logoDataUrl ? `<img class="admin-competition-logo" src="${escapeText(competition.logoDataUrl)}" alt="Logo do campeonato">` : ""}<strong>${escapeText(competition.name)} · ${escapeText(competition.season)}</strong>
             <span>${competition.createdRounds}/${competition.roundCount} rodadas · ${confirmedCount} inscrição(ões) confirmada(s) · taxa única ${formatCurrency(competition.entryFeeCents)}</span>
-            <span>Arrecadado ${formatCurrency(competition.grossCents)} · administrador 10%: ${formatCurrency(competition.adminFeeCents)} · prêmio líquido: ${formatCurrency(competition.prizePoolCents)}</span>
+            <span>Arrecadado ${formatCurrency(competition.grossCents)} · administrador 15%: ${formatCurrency(competition.adminFeeCents)} · prêmio líquido: ${formatCurrency(competition.prizePoolCents)}</span>
             <span>Distribuição do prêmio líquido: ${competition.payoutPercentages.map((percent) => `${percent}%`).join(" / ")}</span>
           </div>
           <div class="competition-admin-actions">
@@ -1771,6 +1788,7 @@ function renderAdmin() {
         <p class="admin-scoring-note" id="admin-round-fee-note" hidden>Esta temporada usa a inscrição única definida no cadastro do campeonato, sem cobrança por rodada.</p>
         <label>Modalidade<select name="competitionId" id="admin-round-competition-select"><option value="">Bolão semanal</option>${competitions.filter((competition) => competition.status === "active" && competition.createdRounds < competition.roundCount).map((competition) => `<option value="${competition.id}">${escapeText(competition.name)} · ${escapeText(competition.season)} (${competition.createdRounds + 1}/${competition.roundCount})</option>`).join("")}</select></label>
         <label>Número da rodada do campeonato<input name="competitionRoundNumber" id="admin-round-number" type="number" min="1" max="100" step="1" placeholder="Opcional no bolão semanal"></label>
+        <label>Logo do bolão semanal (opcional)<input name="logo" type="file" accept="image/png,image/jpeg,image/webp"><small>PNG, JPG ou WebP · até 500 KB. Para campeonatos longos, use a logo cadastrada no campeonato.</small></label>
         <button class="save-button" type="submit">Criar rodada</button>
       </form>
     </section>
@@ -2397,6 +2415,7 @@ function bindAdminEvents() {
           roundCount: Number(values.roundCount),
           entryFeeCents: Math.round(Number(values.entryFee) * 100),
           payoutPercentages: values.payoutPercentages.split(",").map((item) => Number(item.trim())),
+          logoDataUrl: await readPoolLogo(event.currentTarget.querySelector("input[name=logo]")?.files?.[0]),
         }),
       });
       await refreshAdmin("Campeonato criado.");
@@ -2524,6 +2543,7 @@ function bindAdminEvents() {
           competitionRoundNumber: values.competitionId
             ? Number(values.competitionRoundNumber)
             : null,
+          logoDataUrl: await readPoolLogo(event.currentTarget.querySelector("input[name=logo]")?.files?.[0]),
         }),
       });
       state.selectedAdminRound = result.id;
