@@ -454,6 +454,7 @@ def create_postgres_schema(db: PostgresConnection) -> None:
     )
     db.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS phone TEXT")
     db.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS pix_key TEXT")
+    db.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_url TEXT")
 
 
 def create_sqlite_schema(db: sqlite3.Connection) -> None:
@@ -467,6 +468,7 @@ def create_sqlite_schema(db: sqlite3.Connection) -> None:
             team TEXT NOT NULL,
             phone TEXT,
             pix_key TEXT,
+            avatar_url TEXT,
             role TEXT NOT NULL DEFAULT 'player' CHECK(role IN ('player', 'admin')),
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         );
@@ -613,6 +615,8 @@ def create_sqlite_schema(db: sqlite3.Connection) -> None:
         db.execute("ALTER TABLE users ADD COLUMN phone TEXT")
     if "pix_key" not in columns:
         db.execute("ALTER TABLE users ADD COLUMN pix_key TEXT")
+    if "avatar_url" not in columns:
+        db.execute("ALTER TABLE users ADD COLUMN avatar_url TEXT")
     payment_columns = {
         row["name"] for row in db.execute("PRAGMA table_info(payments)")
     }
@@ -821,6 +825,7 @@ def public_user(row: sqlite3.Row) -> dict[str, object]:
         "email": row["email"],
         "team": row["team"],
         "role": row["role"],
+        "avatarUrl": row["avatar_url"] if "avatar_url" in row.keys() else None,
     }
 
 
@@ -4926,6 +4931,10 @@ class FutScoresHandler(BaseHTTPRequestHandler):
             pool_kind, raw_pool_id = public_pool_match.groups()
             pool_id = int(raw_pool_id)
             with connect_db() as db:
+                crest_by_team = {
+                    str(row["name"]).strip().casefold(): row["crest_url"]
+                    for row in db.execute("SELECT name, crest_url FROM teams WHERE crest_url IS NOT NULL AND crest_url <> ''")
+                }
                 if pool_kind == "competition":
                     competition = db.execute(
                         "SELECT * FROM competitions WHERE id = ?", (pool_id,)
@@ -4954,6 +4963,8 @@ class FutScoresHandler(BaseHTTPRequestHandler):
                                 "roundStatus": round_row["status"],
                                 "id": match["id"], "startsAt": match["starts_at"],
                                 "home": match["home_team"], "away": match["away_team"],
+                                "homeCrestUrl": crest_by_team.get(str(match["home_team"]).strip().casefold()),
+                                "awayCrestUrl": crest_by_team.get(str(match["away_team"]).strip().casefold()),
                                 "homeResult": match["home_result"], "awayResult": match["away_result"],
                                 "cancelled": bool(match["cancelled"]), "tournament": match["tournament"] or "",
                             })
@@ -4970,7 +4981,7 @@ class FutScoresHandler(BaseHTTPRequestHandler):
                         ).fetchone()["total"],
                         "rounds": [{"id": r["id"], "name": r["name"], "number": r["competition_round_number"], "status": r["status"], "dateRange": r["date_range"]} for r in rounds],
                         "matches": matches,
-                        "standings": [{"rank": x["rank"], "name": x["name"], "points": x["points"], "exact": x["exact"]} for x in standings],
+                        "standings": [{"id": x["id"], "rank": x["rank"], "name": x["name"], "avatarUrl": x.get("avatarUrl"), "points": x["points"], "exact": x["exact"], "payoutCents": x.get("payoutCents", 0)} for x in standings],
                     }
                 else:
                     round_row = db.execute("SELECT * FROM rounds WHERE id = ? AND competition_id IS NULL", (pool_id,)).fetchone()
@@ -4987,6 +4998,13 @@ class FutScoresHandler(BaseHTTPRequestHandler):
                     ).fetchall()
                     score_details = calculate_round_score_details(db, pool_id, round_row["scoring_version"])
                     standings = make_round_standings(db, pool_id, score_details)
+                    payout_by_user = {
+                        row["user_id"]: row["amount_cents"]
+                        for row in db.execute(
+                            "SELECT user_id, amount_cents FROM prize_payouts WHERE round_id = ?",
+                            (pool_id,),
+                        )
+                    }
                     detail = {
                         "kind": "weekly", "id": round_row["id"], "name": round_row["name"],
                         "season": round_row["date_range"], "status": round_row["status"],
@@ -4994,8 +5012,11 @@ class FutScoresHandler(BaseHTTPRequestHandler):
                         "prizePoolCents": round_row["prize_cents"],
                         "participantCount": len(standings), "roundCount": 1,
                         "rounds": [{"id": round_row["id"], "name": round_row["name"], "number": 1, "status": round_row["status"], "dateRange": round_row["date_range"]}],
-                        "matches": [{"id": m["id"], "startsAt": m["starts_at"], "home": m["home_team"], "away": m["away_team"], "homeResult": m["home_result"], "awayResult": m["away_result"], "cancelled": bool(m["cancelled"]), "tournament": m["tournament"] or "", "roundName": round_row["name"], "roundStatus": round_row["status"]} for m in rows],
-                        "standings": [{"rank": x["rank"], "name": x["name"], "points": x["points"], "exact": x["exact"]} for x in standings],
+                        "matches": [{"id": m["id"], "startsAt": m["starts_at"], "home": m["home_team"], "away": m["away_team"],
+                            "homeCrestUrl": crest_by_team.get(str(m["home_team"]).strip().casefold()),
+                            "awayCrestUrl": crest_by_team.get(str(m["away_team"]).strip().casefold()),
+                            "homeResult": m["home_result"], "awayResult": m["away_result"], "cancelled": bool(m["cancelled"]), "tournament": m["tournament"] or "", "roundName": round_row["name"], "roundStatus": round_row["status"]} for m in rows],
+                        "standings": [{"id": x["id"], "rank": x["rank"], "name": x["name"], "avatarUrl": x.get("avatarUrl"), "points": x["points"], "exact": x["exact"], "payoutCents": payout_by_user.get(x["id"], 0)} for x in standings],
                     }
             self._send(HTTPStatus.OK, detail)
             return
@@ -5232,6 +5253,17 @@ class FutScoresHandler(BaseHTTPRequestHandler):
             team = str(body.get("team", "")).strip()
             try:
                 phone, pix_key = normalize_profile_contacts(body)
+                avatar_value = body.get("avatarUrl", "")
+                if not isinstance(avatar_value, str):
+                    raise ValueError("O endereço do avatar deve ser um link.")
+                avatar_url = avatar_value.strip()
+                if avatar_url:
+                    parsed_avatar = urlsplit(avatar_url)
+                    if (parsed_avatar.scheme not in ("http", "https") or not parsed_avatar.netloc
+                            or len(avatar_url) > 2048):
+                        raise ValueError("Informe um endereço de imagem HTTP ou HTTPS válido.")
+                else:
+                    avatar_url = None
             except ValueError as exc:
                 self._send(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                 return
@@ -5309,13 +5341,24 @@ class FutScoresHandler(BaseHTTPRequestHandler):
             try:
                 body = self._json_body()
                 phone, pix_key = normalize_profile_contacts(body)
+                avatar_value = body.get("avatarUrl", "")
+                if not isinstance(avatar_value, str):
+                    raise ValueError("O endereço do avatar deve ser um link.")
+                avatar_url = avatar_value.strip()
+                if avatar_url:
+                    parsed_avatar = urlsplit(avatar_url)
+                    if (parsed_avatar.scheme not in ("http", "https") or not parsed_avatar.netloc
+                            or len(avatar_url) > 2048):
+                        raise ValueError("Informe um endereço de imagem HTTP ou HTTPS válido.")
+                else:
+                    avatar_url = None
             except ValueError as exc:
                 self._send(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                 return
             with connect_db() as db:
                 db.execute(
-                    "UPDATE users SET phone = ?, pix_key = ? WHERE id = ?",
-                    (phone, pix_key, user["id"]),
+                    "UPDATE users SET phone = ?, pix_key = ?, avatar_url = ? WHERE id = ?",
+                    (phone, pix_key, avatar_url, user["id"]),
                 )
             self._send(HTTPStatus.OK, {"ok": True})
             return

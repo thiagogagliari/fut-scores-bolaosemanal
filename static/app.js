@@ -318,14 +318,24 @@ function renderPublicDetail() {
     const score = match.cancelled ? "Anulado" : hasResult ? `${match.homeResult} × ${match.awayResult}` : "Aguardando jogo";
     return `<article class="round-result-match public-detail-match">
       <div class="round-result-match-title"><div class="round-result-teams">
-        <span class="round-result-team"><strong>${escapeText(match.home)}</strong></span>
+        <span class="round-result-team"><span class="public-match-crest">${match.homeCrestUrl ? `<img data-team-logo src="${escapeText(match.homeCrestUrl)}" alt="" loading="lazy"><span class="public-crest-fallback">${escapeText(String(match.home || "?").slice(0, 1).toUpperCase())}</span>` : `<span class="public-crest-fallback">${escapeText(String(match.home || "?").slice(0, 1).toUpperCase())}</span>`}</span><strong>${escapeText(match.home)}</strong></span>
         <strong class="round-result-final-score">${escapeText(score)}</strong>
-        <span class="round-result-team"><strong>${escapeText(match.away)}</strong></span>
+        <span class="round-result-team"><span class="public-match-crest">${match.awayCrestUrl ? `<img data-team-logo src="${escapeText(match.awayCrestUrl)}" alt="" loading="lazy"><span class="public-crest-fallback">${escapeText(String(match.away || "?").slice(0, 1).toUpperCase())}</span>` : `<span class="public-crest-fallback">${escapeText(String(match.away || "?").slice(0, 1).toUpperCase())}</span>`}</span><strong>${escapeText(match.away)}</strong></span>
       </div></div>
       <small class="round-result-match-meta">${escapeText(formatKickoff(match.startsAt))}${match.tournament ? ` · ${escapeText(match.tournament)}` : ""}${match.roundName ? ` · ${escapeText(match.roundName)}` : ""}</small>
     </article>`;
   }).join("");
-  const standings = (detail.standings || []).map((entry) => `<div class="public-standing-row"><span>${entry.rank}º</span><strong>${escapeText(entry.name)}</strong><b>${entry.points} pts</b><small>${entry.exact} exato(s)</small></div>`).join("");
+  const standings = (detail.standings || []).map((entry) => {
+    const initials = String(entry.name || "?").trim().split(/\\s+/).slice(0, 2).map((part) => part[0]).join("").toUpperCase();
+    const avatar = entry.avatarUrl
+      ? `<img data-team-logo src="${escapeText(entry.avatarUrl)}" alt="" loading="lazy"><span>${escapeText(initials)}</span>`
+      : `<span>${escapeText(initials)}</span>`;
+    const payout = detail.status === "finished" && Number(entry.payoutCents || 0) > 0
+      ? `<small class="public-standing-prize">Prêmio: ${formatCurrency(entry.payoutCents)}</small>`
+      : "";
+    const podium = detail.status === "finished" && entry.rank <= 3 ? ` podium-${entry.rank}` : "";
+    return `<div class="public-standing-row${podium}"><span class="public-standing-rank">${entry.rank}º</span><span class="public-standing-avatar">${avatar}</span><strong>${escapeText(entry.name)}</strong><b>${entry.points} pts</b><small>${entry.exact} exato(s)</small>${payout}</div>`;
+  }).join("");
   app.innerHTML = `<header class="public-header"><a class="brand" href="/" data-public-home>FUT<span>//</span>SCORES</a>
     <div class="public-header-actions"><button class="public-login-link" type="button" data-public-auth="login">Entrar</button><button class="primary-button public-register-link" type="button" data-public-auth="register">Criar conta</button></div></header>
     <main class="public-home page-wrap public-detail-page">
@@ -960,6 +970,8 @@ function renderPicks() {
       <form class="profile-form" id="profile-form">
         <label>Telefone<input name="phone" type="tel" autocomplete="tel" maxlength="30" value="${escapeText(state.data.user.phone || "")}" placeholder="(11) 99999-9999"></label>
         <label>Chave Pix<input name="pixKey" maxlength="140" value="${escapeText(state.data.user.pixKey || "")}" placeholder="CPF, e-mail, telefone ou chave aleatória"></label>
+        <label>Imagem do avatar (link)<input name="avatarUrl" type="url" maxlength="2048" value="${escapeText(state.data.user.avatarUrl || "")}" placeholder="https://..."></label>
+        <small class="subtle">Use um link público para sua foto. Se deixar vazio, suas iniciais serão exibidas.</small>
         <button class="save-button" type="submit">Salvar dados</button>
       </form>
     </section>
