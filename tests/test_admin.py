@@ -2911,5 +2911,37 @@ class AdminApiTests(unittest.TestCase):
             app.DB_PATH = original_path
 
 
+    def test_wallet_entry_debit_is_idempotent_and_never_overdraws(self):
+        with app.connect_db() as db:
+            player = db.execute(
+                "SELECT id FROM users WHERE email = ?", ("torcedor@futscores.com",)
+            ).fetchone()
+            user_id = int(player["id"])
+            db.execute(
+                "INSERT INTO wallet_transactions(user_id, amount_cents, kind, description, reference_key) "
+                "VALUES (?, 1000, 'manual_credit', 'Crédito de teste', ?)",
+                (user_id, "test-entry-credit"),
+            )
+        with app.connect_db() as db:
+            self.assertTrue(app.debit_wallet_for_entry(
+                db, user_id, 500, "test-entry:round:1", "Inscrição de teste", None
+            ))
+        with app.connect_db() as db:
+            self.assertTrue(app.debit_wallet_for_entry(
+                db, user_id, 500, "test-entry:round:1", "Inscrição de teste", None
+            ))
+            self.assertEqual(app.wallet_balance_cents(db, user_id), 500)
+            self.assertEqual(db.execute(
+                "SELECT COUNT(*) AS total FROM wallet_transactions WHERE reference_key = ?",
+                ("test-entry:round:1",),
+            ).fetchone()["total"], 1)
+
+        with app.connect_db() as db:
+            self.assertFalse(app.debit_wallet_for_entry(
+                db, user_id, 600, "test-entry:round:2", "Inscrição de teste", None
+            ))
+            self.assertEqual(app.wallet_balance_cents(db, user_id), 500)
+
+
 if __name__ == "__main__":
     unittest.main()

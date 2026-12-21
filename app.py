@@ -810,6 +810,40 @@ def wallet_balance_cents(db: Any, user_id: int) -> int:
     return int(row["balance"] if row else 0)
 
 
+def debit_wallet_for_entry(
+    db: Any,
+    user_id: int,
+    amount_cents: int,
+    reference_key: str,
+    description: str,
+    created_by: int | None,
+) -> bool:
+    """Debit an entry fee once; return False when the available wallet is insufficient."""
+    if amount_cents < 0:
+        raise ValueError("O valor da inscrição é inválido.")
+    if amount_cents == 0:
+        return True
+    # Serialize approvals per user to prevent concurrent requests from overspending.
+    if isinstance(db, PostgresConnection):
+        db.execute("SELECT id FROM users WHERE id = ? FOR UPDATE", (user_id,)).fetchone()
+    else:
+        db.execute("BEGIN IMMEDIATE")
+    existing = db.execute(
+        "SELECT id FROM wallet_transactions WHERE reference_key = ?",
+        (reference_key,),
+    ).fetchone()
+    if existing:
+        return True
+    if wallet_balance_cents(db, user_id) < amount_cents:
+        return False
+    db.execute(
+        "INSERT INTO wallet_transactions(user_id, amount_cents, kind, description, reference_key, created_by) "
+        "VALUES (?, ?, 'entry', ?, ?, ?)",
+        (user_id, -amount_cents, description, reference_key, created_by),
+    )
+    return True
+
+
 def make_wallet_state(db: Any, user_id: int) -> dict[str, object]:
     balance = wallet_balance_cents(db, user_id)
     transactions = [
@@ -4481,6 +4515,20 @@ class FutScoresHandler(BaseHTTPRequestHandler):
                         },
                     )
                     return
+                entry_reference = f"entry:competition:{competition_id}:{user_id}"
+                if paid and not old_paid:
+                    # If the wallet covers the fee, charge it automatically. If not,
+                    # preserve the existing admin-confirmed external-payment workflow.
+                    debit_wallet_for_entry(
+                        db, user_id, int(competition["entry_fee_cents"]), entry_reference,
+                        f"Inscrição no bolão {competition['name']} {competition['season']}",
+                        self._audit_actor[0],
+                    )
+                elif not paid and old_paid:
+                    db.execute(
+                        "DELETE FROM wallet_transactions WHERE reference_key = ?",
+                        (entry_reference,),
+                    )
                 paid_at = (
                     datetime.now(timezone.utc).isoformat() if paid else None
                 )
@@ -4880,7 +4928,7 @@ class FutScoresHandler(BaseHTTPRequestHandler):
                 return
             with connect_db() as db:
                 round_row = db.execute(
-                    "SELECT id, status, competition_id FROM rounds WHERE id = ?",
+                    "SELECT id, name, status, competition_id, prize_cents FROM rounds WHERE id = ?",
                     (round_id,),
                 ).fetchone()
                 if round_row is None:
@@ -4928,6 +4976,19 @@ class FutScoresHandler(BaseHTTPRequestHandler):
                         {"error": "O prazo para confirmar pagamentos terminou no início do primeiro jogo."},
                     )
                     return
+                entry_reference = f"entry:round:{round_id}:{user_id}"
+                if paid and not old_paid:
+                    # If the wallet covers the fee, charge it automatically. If not,
+                    # preserve the existing admin-confirmed external-payment workflow.
+                    debit_wallet_for_entry(
+                        db, user_id, int(round_row["prize_cents"]), entry_reference,
+                        f"Inscrição no bolão {round_row['name']}", self._audit_actor[0],
+                    )
+                elif not paid and old_paid:
+                    db.execute(
+                        "DELETE FROM wallet_transactions WHERE reference_key = ?",
+                        (entry_reference,),
+                    )
                 paid_at = (
                     existing_payment["paid_at"]
                     if paid and existing_payment and existing_payment["paid"]
