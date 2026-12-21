@@ -3147,7 +3147,7 @@ def make_admin_state() -> dict[str, object]:
         members = db.execute(
             """
             SELECT u.id, u.name, u.email, u.team, u.is_blocked,
-                   COALESCE((SELECT SUM(wt.amount_cents) FROM wallet_transactions wt WHERE wt.user_id = u.id), 0) AS wallet_balance_cents
+                   CAST(COALESCE((SELECT SUM(wt.amount_cents) FROM wallet_transactions wt WHERE wt.user_id = u.id), 0) AS BIGINT) AS wallet_balance_cents
             FROM users u WHERE u.role = 'player'
             ORDER BY u.name COLLATE NOCASE
             """
@@ -3446,7 +3446,7 @@ def make_admin_state() -> dict[str, object]:
                 for item in db.execute(
                     """
                     SELECT u.id, u.name, u.team, u.email, u.is_blocked,
-                           COALESCE((SELECT SUM(wt.amount_cents) FROM wallet_transactions wt WHERE wt.user_id = u.id), 0) AS wallet_balance_cents,
+                           CAST(COALESCE((SELECT SUM(wt.amount_cents) FROM wallet_transactions wt WHERE wt.user_id = u.id), 0) AS BIGINT) AS wallet_balance_cents,
                            cp.paid, cp.paid_at, cp.requested_at
                     FROM competition_participants cp
                     JOIN users u ON u.id = cp.user_id
@@ -3550,7 +3550,15 @@ def make_admin_state() -> dict[str, object]:
                     "ORDER BY d.id ASC"
                 )
             ],
-            "members": [dict(member) for member in members],
+            "members": [
+                {
+                    **dict(member),
+                    # psycopg returns SUM(BIGINT) as Decimal unless explicitly
+                    # normalized. Keep the admin JSON response serializable.
+                    "wallet_balance_cents": int(member["wallet_balance_cents"] or 0),
+                }
+                for member in members
+            ],
             "auditLog": [
                 {
                     "id": row["id"],

@@ -3037,11 +3037,13 @@ class AdminApiTests(unittest.TestCase):
         _, admin_state = self.request_json("/api/admin", cookie=self.admin_cookie)
         admin_member = next(item for item in admin_state["members"] if item["id"] == user_id)
         self.assertEqual(admin_member["wallet_balance_cents"], 0)
+        self.assertIs(type(admin_member["wallet_balance_cents"]), int)
 
         self.credit_test_wallet(user_id, 500)
         _, updated_admin_state = self.request_json("/api/admin", cookie=self.admin_cookie)
         updated_member = next(item for item in updated_admin_state["members"] if item["id"] == user_id)
         self.assertEqual(updated_member["wallet_balance_cents"], 500)
+        self.assertIs(type(updated_member["wallet_balance_cents"]), int)
         status, _ = self.request_json(
             f"/api/admin/payments/{round_id}/{user_id}",
             "PUT",
