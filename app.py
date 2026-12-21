@@ -4921,6 +4921,84 @@ class FutScoresHandler(BaseHTTPRequestHandler):
             except RuntimeError as exc:
                 self._send(HTTPStatus.BAD_GATEWAY, {"error": str(exc)})
             return
+        public_pool_match = re.fullmatch(r"/api/public/boloes/(competition|weekly)/(\d+)", path)
+        if public_pool_match:
+            pool_kind, raw_pool_id = public_pool_match.groups()
+            pool_id = int(raw_pool_id)
+            with connect_db() as db:
+                if pool_kind == "competition":
+                    competition = db.execute(
+                        "SELECT * FROM competitions WHERE id = ?", (pool_id,)
+                    ).fetchone()
+                    if competition is None:
+                        self._send(HTTPStatus.NOT_FOUND, {"error": "Bolão não encontrado."})
+                        return
+                    rounds = db.execute(
+                        "SELECT * FROM rounds WHERE competition_id = ? ORDER BY competition_round_number, id",
+                        (pool_id,),
+                    ).fetchall()
+                    round_ids = [row["id"] for row in rounds]
+                    matches = []
+                    for round_row in rounds:
+                        for match in db.execute(
+                            """SELECT m.id, m.starts_at, m.home_team, m.away_team,
+                                      m.home_result, m.away_result, m.cancelled,
+                                      t.name AS tournament
+                               FROM matches m LEFT JOIN tournaments t ON t.id = m.tournament_id
+                               WHERE m.round_id = ? ORDER BY m.starts_at, m.id""",
+                            (round_row["id"],),
+                        ):
+                            matches.append({
+                                "roundName": round_row["name"],
+                                "roundNumber": round_row["competition_round_number"],
+                                "roundStatus": round_row["status"],
+                                "id": match["id"], "startsAt": match["starts_at"],
+                                "home": match["home_team"], "away": match["away_team"],
+                                "homeResult": match["home_result"], "awayResult": match["away_result"],
+                                "cancelled": bool(match["cancelled"]), "tournament": match["tournament"] or "",
+                            })
+                    standings = make_competition_standings(db, competition)
+                    detail = {
+                        "kind": "competition", "id": competition["id"],
+                        "name": competition["name"], "season": competition["season"],
+                        "status": competition["status"], "roundCount": competition["round_count"],
+                        "entryFeeCents": competition["entry_fee_cents"],
+                        "prizePoolCents": competition["prize_pool_cents"],
+                        "participantCount": db.execute(
+                            "SELECT COUNT(*) AS total FROM competition_participants WHERE competition_id = ? AND paid = 1",
+                            (pool_id,),
+                        ).fetchone()["total"],
+                        "rounds": [{"id": r["id"], "name": r["name"], "number": r["competition_round_number"], "status": r["status"], "dateRange": r["date_range"]} for r in rounds],
+                        "matches": matches,
+                        "standings": [{"rank": x["rank"], "name": x["name"], "points": x["points"], "exact": x["exact"]} for x in standings],
+                    }
+                else:
+                    round_row = db.execute("SELECT * FROM rounds WHERE id = ? AND competition_id IS NULL", (pool_id,)).fetchone()
+                    if round_row is None:
+                        self._send(HTTPStatus.NOT_FOUND, {"error": "Bolão não encontrado."})
+                        return
+                    rows = db.execute(
+                        """SELECT m.id, m.starts_at, m.home_team, m.away_team,
+                                  m.home_result, m.away_result, m.cancelled,
+                                  t.name AS tournament
+                           FROM matches m LEFT JOIN tournaments t ON t.id = m.tournament_id
+                           WHERE m.round_id = ? ORDER BY m.starts_at, m.id""",
+                        (pool_id,),
+                    ).fetchall()
+                    score_details = calculate_round_score_details(db, pool_id, round_row["scoring_version"])
+                    standings = make_round_standings(db, pool_id, score_details)
+                    detail = {
+                        "kind": "weekly", "id": round_row["id"], "name": round_row["name"],
+                        "season": round_row["date_range"], "status": round_row["status"],
+                        "entryFeeCents": round_row["prize_cents"],
+                        "prizePoolCents": round_row["prize_cents"],
+                        "participantCount": len(standings), "roundCount": 1,
+                        "rounds": [{"id": round_row["id"], "name": round_row["name"], "number": 1, "status": round_row["status"], "dateRange": round_row["date_range"]}],
+                        "matches": [{"id": m["id"], "startsAt": m["starts_at"], "home": m["home_team"], "away": m["away_team"], "homeResult": m["home_result"], "awayResult": m["away_result"], "cancelled": bool(m["cancelled"]), "tournament": m["tournament"] or "", "roundName": round_row["name"], "roundStatus": round_row["status"]} for m in rows],
+                        "standings": [{"rank": x["rank"], "name": x["name"], "points": x["points"], "exact": x["exact"]} for x in standings],
+                    }
+            self._send(HTTPStatus.OK, detail)
+            return
         if path == "/api/public/boloes":
             with connect_db() as db:
                 competitions = db.execute(
