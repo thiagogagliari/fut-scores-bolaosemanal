@@ -955,3 +955,34 @@ a { color: inherit; text-decoration: none; }
   .public-standing-row { grid-template-columns: 25px 25px minmax(0,1fr) 52px; }
   .public-standing-info small { grid-column: auto; }
 }
+
+/* Etapa 2 · Carteira do participante */
+.wallet-hero{display:flex;align-items:center;justify-content:space-between;gap:24px;margin-bottom:18px;padding:26px}
+.wallet-hero h1{margin:4px 0 8px;font-size:clamp(1.6rem,3vw,2.2rem)}
+.wallet-balance{min-width:220px;padding:18px 22px;border:1px solid rgba(130,220,170,.24);border-radius:16px;background:linear-gradient(135deg,rgba(38,150,95,.16),rgba(18,30,35,.7));display:flex;flex-direction:column;gap:6px}
+.wallet-balance span,.wallet-pix-details span{color:var(--muted,#9aa8a8);font-size:.82rem}
+.wallet-balance strong{font-size:clamp(1.6rem,4vw,2.25rem);color:#8ce5b0;font-variant-numeric:tabular-nums}
+.wallet-deposit-panel,.wallet-history-panel{margin-top:18px;padding:22px}
+.wallet-pix-details{display:flex;align-items:center;gap:18px;margin:16px 0;padding:16px;border:1px solid var(--border,#28363a);border-radius:14px;background:rgba(255,255,255,.025)}
+.wallet-pix-details img{width:132px;height:132px;object-fit:contain;background:#fff;border-radius:8px;padding:5px}
+.wallet-pix-details>div{display:flex;flex-direction:column;align-items:flex-start;gap:8px;min-width:0}
+.wallet-pix-details strong{overflow-wrap:anywhere}
+.wallet-pix-details small,.wallet-transaction small,.wallet-deposit-row small,.wallet-admin-deposit small{color:var(--muted,#9aa8a8);display:block;margin-top:4px}
+.wallet-deposit-form,.wallet-manual-credit-form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;align-items:end;margin-top:16px}
+.wallet-deposit-form label,.wallet-manual-credit-form label{display:flex;flex-direction:column;gap:7px;font-size:.86rem;color:var(--muted,#aab5b5)}
+.wallet-deposit-form input,.wallet-manual-credit-form input,.wallet-manual-credit-form select{width:100%;min-height:44px;border:1px solid var(--border,#334348);border-radius:9px;background:var(--panel-soft,#10191c);color:var(--text,#f2f6f4);padding:10px 12px}
+.wallet-deposit-form button,.wallet-manual-credit-form button{grid-column:1/-1;justify-self:start}
+.wallet-pending-note{color:#e8c77c;font-size:.86rem}
+.wallet-transaction-list,.wallet-deposit-list{display:flex;flex-direction:column;gap:0}
+.wallet-transaction,.wallet-deposit-row,.wallet-admin-deposit{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:14px 0;border-bottom:1px solid var(--border,#28363a)}
+.wallet-transaction:last-child,.wallet-deposit-row:last-child,.wallet-admin-deposit:last-child{border-bottom:0}
+.wallet-transaction>div,.wallet-deposit-row>span,.wallet-admin-deposit>span{flex:1;min-width:0}
+.wallet-transaction-icon{width:32px;height:32px;display:grid;place-items:center;border-radius:50%;font-weight:800;background:rgba(255,255,255,.06)}
+.wallet-transaction-icon.incoming,.wallet-positive{color:#8ce5b0}
+.wallet-transaction-icon.outgoing,.wallet-negative{color:#ff8c8c}
+.wallet-status{font-size:.8rem;border-radius:20px;padding:5px 10px;background:rgba(255,255,255,.07)}
+.wallet-status.approved{color:#8ce5b0}.wallet-status.rejected{color:#ff9999}.wallet-status.pending{color:#e8c77c}
+.wallet-admin-panel h3{margin:22px 0 8px}
+.wallet-admin-deposit>div{display:flex;gap:8px;flex-wrap:wrap}
+.wallet-admin-deposit .save-button,.wallet-admin-deposit .delete-button{padding:8px 12px}
+@media(max-width:650px){.wallet-hero{align-items:stretch;flex-direction:column;padding:20px}.wallet-balance{min-width:0}.wallet-deposit-form,.wallet-manual-credit-form{grid-template-columns:1fr}.wallet-deposit-form button,.wallet-manual-credit-form button{grid-column:auto;width:100%}.wallet-pix-details{align-items:flex-start;flex-direction:column}.wallet-admin-deposit{align-items:flex-start;flex-direction:column}.wallet-transaction,.wallet-deposit-row{align-items:flex-start}.wallet-transaction>b{white-space:nowrap}}

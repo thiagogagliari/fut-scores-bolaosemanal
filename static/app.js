@@ -1,6 +1,6 @@
 const app = document.querySelector("#app");
 const toastRegion = document.querySelector("#toast-region");
-const state = { user: null, data: null, liveScores: {}, adminData: null, pixPayment: null, teams: [], tab: "picks", selectedMember: null, playerProfileId: null, selectedStandingRound: null, selectedPoolRoundId: null, compareOpen: false, selectedHistory: null, historyQuery: "", selectedAdminRound: null, selectedAdminCompetition: "all", adminLists: { members: { query: "", page: 1 }, teams: { query: "", page: 1 }, tournaments: { query: "", page: 1 } }, register: false, publicCatalog: null, publicFilter: "active", publicDetail: null, publicDetailTab: "matches", authVisible: false };
+const state = { user: null, data: null, walletData: null, liveScores: {}, adminData: null, pixPayment: null, teams: [], tab: "picks", selectedMember: null, playerProfileId: null, selectedStandingRound: null, selectedPoolRoundId: null, compareOpen: false, selectedHistory: null, historyQuery: "", selectedAdminRound: null, selectedAdminCompetition: "all", adminLists: { members: { query: "", page: 1 }, teams: { query: "", page: 1 }, tournaments: { query: "", page: 1 } }, register: false, publicCatalog: null, publicFilter: "active", publicDetail: null, publicDetailTab: "matches", authVisible: false };
 let stateSyncTimer = null;
 let stateSyncInProgress = false;
 let matchClockTimer = null;
@@ -1247,6 +1247,28 @@ function renderStandings() {
   return `${generalPanel}${roundPanel}`;
 }
 
+function renderWallet() {
+  const wallet = state.walletData || { balanceCents: 0, transactions: [], deposits: [], pix: {} };
+  const pix = wallet.pix || {};
+  const pending = wallet.deposits.filter((item) => item.status === "pending");
+  const statusLabel = (status) => status === "approved" ? "Aprovado" : status === "rejected" ? "Recusado" : "Em análise";
+  return `<section class="wallet-hero panel">
+    <div><p class="eyebrow">Minha conta</p><h1>Minha carteira</h1><span class="subtle">Saldo disponível para utilizar nos bolões.</span></div>
+    <div class="wallet-balance"><span>Saldo disponível</span><strong>${formatCurrency(wallet.balanceCents || 0)}</strong></div>
+  </section>
+  ${state.user.role === "player" ? `<section class="panel wallet-deposit-panel"><div class="panel-heading"><div><h2>Adicionar saldo via Pix</h2><span class="subtle">Após a transferência, a administração confere e libera o crédito na sua carteira.</span></div></div>
+    ${pix.pixKey || pix.qrImageData ? `<div class="wallet-pix-details">${pix.qrImageData ? `<img src="${escapeText(pix.qrImageData)}" alt="QR Code Pix para depósito">` : ""}<div>${pix.pixKey ? `<span>Chave Pix</span><strong>${escapeText(pix.pixKey)}</strong><button class="member-action" type="button" data-copy-pix="${escapeText(pix.pixKey)}">Copiar chave Pix</button>` : ""}<small>Confira o valor antes de confirmar a transferência.</small></div></div>
+      <form class="wallet-deposit-form" id="wallet-deposit-form"><label>Valor do depósito (R$)<input name="amount" type="number" min="1" max="1000000" step="0.01" required placeholder="Ex.: 25,00"></label><label>Comprovante / identificação da transferência<input name="paymentReference" maxlength="300" placeholder="ID da transação ou nome do pagador"></label><button class="save-button" type="submit">Já fiz o Pix · solicitar crédito</button></form>` : `<p class="empty-note">O administrador ainda não cadastrou a chave ou o QR Code Pix.</p>`}
+    ${pending.length ? `<p class="wallet-pending-note">Você tem ${pending.length} solicitação(ões) aguardando conferência.</p>` : ""}
+  </section>` : ""}
+  <section class="panel wallet-history-panel"><div class="panel-heading"><div><h2>Movimentações</h2><span class="subtle">Entradas, saídas e créditos registrados na sua carteira.</span></div></div>
+    ${wallet.transactions.length ? `<div class="wallet-transaction-list">${wallet.transactions.map((item) => `<article class="wallet-transaction"><span class="wallet-transaction-icon ${item.amountCents >= 0 ? "incoming" : "outgoing"}">${item.amountCents >= 0 ? "+" : "−"}</span><div><strong>${escapeText(item.description)}</strong><small>${new Date(item.createdAt).toLocaleString("pt-BR")}</small></div><b class="${item.amountCents >= 0 ? "wallet-positive" : "wallet-negative"}">${item.amountCents >= 0 ? "+" : "−"}${formatCurrency(Math.abs(item.amountCents))}</b></article>`).join("")}</div>` : `<p class="empty-note">Sua carteira ainda não tem movimentações.</p>`}
+  </section>
+  <section class="panel wallet-history-panel"><div class="panel-heading"><div><h2>Solicitações de depósito</h2><span class="subtle">Acompanhe a conferência dos seus depósitos Pix.</span></div></div>
+    ${wallet.deposits.length ? `<div class="wallet-deposit-list">${wallet.deposits.map((item) => `<article class="wallet-deposit-row"><span><strong>${formatCurrency(item.amountCents)}</strong><small>${new Date(item.createdAt).toLocaleString("pt-BR")} · Pix${item.paymentReference ? ` · ${escapeText(item.paymentReference)}` : ""}</small>${item.adminNote ? `<small>Observação: ${escapeText(item.adminNote)}</small>` : ""}</span><b class="wallet-status ${item.status}">${statusLabel(item.status)}</b></article>`).join("")}</div>` : `<p class="empty-note">Nenhuma solicitação de depósito até o momento.</p>`}
+  </section>`;
+}
+
 function renderHistory() {
   const history = state.data.history;
   const query = state.historyQuery.trim().toLocaleLowerCase("pt-BR").normalize("NFD")
@@ -1685,6 +1707,18 @@ function renderAdmin() {
       ${renderAdminListTools("members", memberList)}
       ${renderMemberList(memberList.entries, selected, members.length ? "Nenhum participante corresponde à busca." : "Ainda não há participantes cadastrados.")}
     </section>`}` : `<section class="panel"><p class="empty-note">${rounds.length ? "Nenhuma rodada cadastrada nesta modalidade." : "Crie sua primeira rodada para começar a organizar o bolão."}</p></section>`;
+  const walletMembers = members.filter((member) => !member.is_blocked);
+  const walletPendingPanel = `<section class="panel admin-round-panel wallet-admin-panel">
+    <div class="panel-heading"><div><h2>Carteira dos participantes</h2><span class="subtle">Confira depósitos via Pix e adicione créditos manuais.</span></div></div>
+    <form class="admin-form wallet-manual-credit-form" id="admin-wallet-credit-form">
+      <label>Participante<select name="userId" required><option value="">Selecione</option>${walletMembers.map((member) => `<option value="${member.id}">${escapeText(member.name)} · ${escapeText(member.email)}</option>`).join("")}</select></label>
+      <label>Valor (R$)<input name="amount" type="number" min="1" max="1000000" step="0.01" required placeholder="Ex.: 20,00"></label>
+      <label>Descrição<input name="description" maxlength="180" value="Crédito manual do administrador" required></label>
+      <button class="save-button" type="submit">Adicionar crédito</button>
+    </form>
+    <h3>Depósitos Pix aguardando aprovação (${(state.adminData.walletPendingDeposits || []).length})</h3>
+    ${(state.adminData.walletPendingDeposits || []).length ? `<div class="wallet-deposit-list">${state.adminData.walletPendingDeposits.map((deposit) => `<article class="wallet-admin-deposit"><span><strong>${escapeText(deposit.name)} · ${formatCurrency(deposit.amountCents)}</strong><small>${escapeText(deposit.email)} · ${new Date(deposit.createdAt).toLocaleString("pt-BR")}</small><small>Referência: ${escapeText(deposit.paymentReference || "Não informada")}</small></span><div><button class="save-button" type="button" data-wallet-approve="${deposit.id}">Aprovar</button><button class="delete-button" type="button" data-wallet-reject="${deposit.id}">Recusar</button></div></article>`).join("")}</div>` : `<p class="empty-note">Nenhum depósito aguardando análise.</p>`}
+  </section>`;
   return `<div class="admin-dashboard">
     ${renderAdminRoundHero(selected)}
     <div class="history-stats">
@@ -1695,6 +1729,7 @@ function renderAdmin() {
       <div class="stat-card"><span>Prêmios já pagos</span><strong>${formatCurrency(state.adminData.totalPaidOutCents || 0)}</strong></div>
     </div>
     ${pixPaymentPanel}
+    ${walletPendingPanel}
     ${competitionPanel}
     <section class="panel admin-round-panel">
       <div class="panel-heading"><div><h2>Times e escudos</h2><span class="subtle">${state.teams.length} time(s) disponíveis para o bolão</span><p class="team-logo-note">Cole o endereço direto de uma imagem (PNG, JPG ou SVG) para substituir o escudo com letras.</p></div></div>
@@ -1772,11 +1807,14 @@ function renderApp() {
         : `${renderCompetitionJoinPanel()}${renderRoundHero()}${renderPoolSelector()}${renderPaymentOptions()}${renderPicks()}${renderRoundParticipants()}`
       : activeNav === "ranking"
         ? `${renderCompetitionJoinPanel()}${renderPoolSelector()}<div class="content-grid">${renderStandings()}<div>${renderRules(getSelectedRankingRound().scoringVersion)}</div></div>${renderCompare()}${renderPlayerProfile()}`
-        : renderHistory();
+        : activeNav === "wallet"
+          ? renderWallet()
+          : renderHistory();
   const navItems = [
     ...(!isAdmin ? [["picks", `<svg viewBox="0 0 24 24" focusable="false"><circle cx="12" cy="12" r="9"/><path d="m12 7 3 2v4l-3 2-3-2V9l3-2Z"/><path d="m9 9-4-1m4 7-3 4m9-4 3 4m0-11 4-1m-7 0V3m-3 16v2"/></svg>`, "Meus palpites"]] : []),
     ["ranking", `<svg viewBox="0 0 24 24" focusable="false"><path d="M8 21h8m-4-4v4m-5-17h10v5a5 5 0 0 1-10 0V4Z"/><path d="M7 6H4v2a4 4 0 0 0 4 4m9-6h3v2a4 4 0 0 1-4 4"/></svg>`, "Classificação"],
     ["history", `<svg viewBox="0 0 24 24" focusable="false"><path d="M3 12a9 9 0 1 0 2.64-6.36L3 8"/><path d="M3 4v4h4m5-1v5l3 2"/></svg>`, "Histórico"],
+    ["wallet", `<svg viewBox="0 0 24 24" focusable="false"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 9h18m-5 5h2"/></svg>`, "Carteira"],
     ...(isAdmin ? [["admin", `<svg viewBox="0 0 24 24" focusable="false"><path d="M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8Z"/><path d="m19.4 15 .1.1 1.4 1.1-1.4 2.4-1.7-.7a8 8 0 0 1-1.6.9l-.3 1.8h-2.8l-.3-1.8a8 8 0 0 1-1.6-.9l-1.7.7-1.4-2.4 1.4-1.1a7 7 0 0 1 0-1.9l-1.4-1.1 1.4-2.4 1.7.7a8 8 0 0 1 1.6-.9l.3-1.8h2.8l.3 1.8a8 8 0 0 1 1.6.9l1.7-.7 1.4 2.4-1.4 1.1a7 7 0 0 1 0 1.8Z"/></svg>`, "Administração"]] : []),
   ];
   app.innerHTML = `
@@ -1853,6 +1891,16 @@ function renderApp() {
       toast(`Não foi possível copiar a chave Pix: ${error.message}`, true);
     }
   }));
+  app.querySelector("#wallet-deposit-form")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const values = Object.fromEntries(new FormData(event.currentTarget).entries());
+    try {
+      await api("/api/wallet/deposits", { method: "POST", body: JSON.stringify(values) });
+      state.walletData = await api("/api/wallet");
+      renderApp();
+      toast("Solicitação enviada. O saldo será liberado após a conferência do Pix.");
+    } catch (error) { toast(error.message, true); }
+  });
   app.querySelector("#logout").addEventListener("click", logout);
   app.querySelectorAll(".match-card .score-input:not(:disabled)").forEach((input) => {
     input.addEventListener("input", () => scheduleMatchPickSave(input.closest(".match-card")));
@@ -1949,6 +1997,7 @@ async function selectTab(tab) {
   if (tab !== "ranking") state.playerProfileId = null;
   try {
     if (tab === "admin" && !state.adminData) state.adminData = await api("/api/admin");
+    if (tab === "wallet") state.walletData = await api("/api/wallet");
     state.tab = tab;
     renderApp();
   } catch (error) {
@@ -2180,6 +2229,31 @@ async function refreshAdmin(successMessage) {
 }
 
 function bindAdminEvents() {
+  app.querySelector("#admin-wallet-credit-form")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const values = Object.fromEntries(new FormData(form).entries());
+    values.userId = Number(values.userId);
+    values.referenceKey = crypto.randomUUID();
+    const submitButton = form.querySelector('button[type="submit"]');
+    if (submitButton) submitButton.disabled = true;
+    try {
+      await api("/api/admin/wallet-credit", { method: "POST", body: JSON.stringify(values) });
+      await refreshAdmin("Crédito adicionado à carteira.");
+    } catch (error) { toast(error.message, true); if (submitButton) submitButton.disabled = false; }
+  });
+  for (const button of app.querySelectorAll("[data-wallet-approve], [data-wallet-reject]")) {
+    button.addEventListener("click", async () => {
+      const approve = button.hasAttribute("data-wallet-approve");
+      const id = button.dataset.walletApprove || button.dataset.walletReject;
+      try {
+        await api(`/api/admin/wallet-deposits/${id}/${approve ? "approve" : "reject"}`, {
+          method: "POST", body: JSON.stringify({}),
+        });
+        await refreshAdmin(approve ? "Depósito aprovado e saldo creditado." : "Solicitação de depósito recusada.");
+      } catch (error) { toast(error.message, true); }
+    });
+  }
   const pixForm = app.querySelector("#admin-pix-form");
   pixForm?.querySelector('[name="qrImage"]')?.addEventListener("change", (event) => {
     if (event.currentTarget.files.length) {
@@ -2578,7 +2652,7 @@ function bindAdminEvents() {
         method: "PUT",
         body: JSON.stringify({ paid: checkbox.checked }),
       });
-      await refreshAdmin(checkbox.checked ? "Prêmio registrado como entregue." : "Registro de entrega removido.");
+      await refreshAdmin(checkbox.checked ? "Prêmio creditado na carteira do participante." : "Crédito do prêmio removido da carteira.");
     } catch (error) {
       checkbox.checked = !checkbox.checked;
       toast(error.message, true);
