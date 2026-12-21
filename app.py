@@ -454,7 +454,6 @@ def create_postgres_schema(db: PostgresConnection) -> None:
     )
     db.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS phone TEXT")
     db.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS pix_key TEXT")
-    db.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_url TEXT")
 
 
 def create_sqlite_schema(db: sqlite3.Connection) -> None:
@@ -468,7 +467,6 @@ def create_sqlite_schema(db: sqlite3.Connection) -> None:
             team TEXT NOT NULL,
             phone TEXT,
             pix_key TEXT,
-            avatar_url TEXT,
             role TEXT NOT NULL DEFAULT 'player' CHECK(role IN ('player', 'admin')),
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         );
@@ -615,8 +613,6 @@ def create_sqlite_schema(db: sqlite3.Connection) -> None:
         db.execute("ALTER TABLE users ADD COLUMN phone TEXT")
     if "pix_key" not in columns:
         db.execute("ALTER TABLE users ADD COLUMN pix_key TEXT")
-    if "avatar_url" not in columns:
-        db.execute("ALTER TABLE users ADD COLUMN avatar_url TEXT")
     payment_columns = {
         row["name"] for row in db.execute("PRAGMA table_info(payments)")
     }
@@ -825,7 +821,6 @@ def public_user(row: sqlite3.Row) -> dict[str, object]:
         "email": row["email"],
         "team": row["team"],
         "role": row["role"],
-        "avatarUrl": row["avatar_url"] if "avatar_url" in row.keys() else None,
     }
 
 
@@ -4933,7 +4928,9 @@ class FutScoresHandler(BaseHTTPRequestHandler):
             with connect_db() as db:
                 crest_by_team = {
                     str(row["name"]).strip().casefold(): row["crest_url"]
-                    for row in db.execute("SELECT name, crest_url FROM teams WHERE crest_url IS NOT NULL AND crest_url <> ''")
+                    for row in db.execute(
+                        "SELECT name, crest_url FROM teams WHERE crest_url IS NOT NULL AND crest_url <> ''"
+                    )
                 }
                 if pool_kind == "competition":
                     competition = db.execute(
@@ -4963,25 +4960,39 @@ class FutScoresHandler(BaseHTTPRequestHandler):
                                 "roundStatus": round_row["status"],
                                 "id": match["id"], "startsAt": match["starts_at"],
                                 "home": match["home_team"], "away": match["away_team"],
-                                "homeCrestUrl": crest_by_team.get(str(match["home_team"]).strip().casefold()),
-                                "awayCrestUrl": crest_by_team.get(str(match["away_team"]).strip().casefold()),
                                 "homeResult": match["home_result"], "awayResult": match["away_result"],
                                 "cancelled": bool(match["cancelled"]), "tournament": match["tournament"] or "",
                             })
+                    financials = competition_financials(db, competition)
                     standings = make_competition_standings(db, competition)
+                    if competition["status"] == "finished" and rounds:
+                        actual_payouts = {
+                            row["user_id"]: row["amount_cents"]
+                            for row in db.execute(
+                                "SELECT user_id, amount_cents FROM prize_payouts WHERE round_id = ?",
+                                (rounds[-1]["id"],),
+                            )
+                        }
+                        for entry in standings:
+                            entry["payoutCents"] = actual_payouts.get(entry["id"], 0)
+                        financials["prizePoolCents"] = sum(actual_payouts.values())
+                    position_prizes = []
+                    for place in range(1, 4):
+                        winners_at_place = [x for x in standings if x["rank"] == place]
+                        amount = sum(int(x.get("payoutCents", 0)) for x in winners_at_place)
+                        position_prizes.append({"place": place, "amountCents": amount, "winnerCount": len(winners_at_place)})
                     detail = {
                         "kind": "competition", "id": competition["id"],
                         "name": competition["name"], "season": competition["season"],
                         "status": competition["status"], "roundCount": competition["round_count"],
                         "entryFeeCents": competition["entry_fee_cents"],
-                        "prizePoolCents": competition["prize_pool_cents"],
-                        "participantCount": db.execute(
-                            "SELECT COUNT(*) AS total FROM competition_participants WHERE competition_id = ? AND paid = 1",
-                            (pool_id,),
-                        ).fetchone()["total"],
+                        "prizePoolCents": financials["prizePoolCents"],
+                        "prizePoolIsActual": competition["status"] == "finished",
+                        "positionPrizes": position_prizes,
+                        "participantCount": financials["participantCount"],
                         "rounds": [{"id": r["id"], "name": r["name"], "number": r["competition_round_number"], "status": r["status"], "dateRange": r["date_range"]} for r in rounds],
                         "matches": matches,
-                        "standings": [{"id": x["id"], "rank": x["rank"], "name": x["name"], "avatarUrl": x.get("avatarUrl"), "points": x["points"], "exact": x["exact"], "payoutCents": x.get("payoutCents", 0)} for x in standings],
+                        "standings": [{"id": x["id"], "rank": x["rank"], "name": x["name"], "teamCrestUrl": crest_by_team.get(str(x.get("team") or "").strip().casefold()), "points": x["points"], "exact": x["exact"], "outcomeCorrect": x["outcomeCorrect"], "payoutCents": x.get("payoutCents", 0)} for x in standings],
                     }
                 else:
                     round_row = db.execute("SELECT * FROM rounds WHERE id = ? AND competition_id IS NULL", (pool_id,)).fetchone()
@@ -4998,25 +5009,46 @@ class FutScoresHandler(BaseHTTPRequestHandler):
                     ).fetchall()
                     score_details = calculate_round_score_details(db, pool_id, round_row["scoring_version"])
                     standings = make_round_standings(db, pool_id, score_details)
-                    payout_by_user = {
-                        row["user_id"]: row["amount_cents"]
-                        for row in db.execute(
-                            "SELECT user_id, amount_cents FROM prize_payouts WHERE round_id = ?",
-                            (pool_id,),
-                        )
-                    }
+                    eligible_payments = db.execute(
+                        """SELECT p.user_id, p.paid_at FROM payments p JOIN users u ON u.id = p.user_id
+                           WHERE p.round_id = ? AND p.paid = 1 AND u.role = 'player' AND u.is_blocked = 0""",
+                        (pool_id,),
+                    ).fetchall()
+                    deadline = round_payment_deadline(db, pool_id)
+                    eligible_count = sum(payment_is_eligible(True, row["paid_at"], deadline) for row in eligible_payments)
+                    gross_cents = int(round_row["prize_cents"]) * eligible_count
+                    admin_fee_cents = gross_cents * int(round_row["admin_fee_percent"] or 0) // 100
+                    prize_pool_cents = gross_cents - admin_fee_cents
+                    try:
+                        payout_percentages = validate_payout_percentages(json.loads(round_row["payout_percentages"]))
+                    except (json.JSONDecodeError, TypeError):
+                        payout_percentages = None
+                    allocate_position_payouts(standings, prize_pool_cents, payout_percentages or [100])
+                    if round_row["status"] == "finished":
+                        actual_payouts = {
+                            row["user_id"]: row["amount_cents"]
+                            for row in db.execute(
+                                "SELECT user_id, amount_cents FROM prize_payouts WHERE round_id = ?", (pool_id,)
+                            )
+                        }
+                        for entry in standings:
+                            entry["payoutCents"] = actual_payouts.get(entry["id"], 0)
+                        prize_pool_cents = sum(actual_payouts.values())
+                    position_prizes = []
+                    for place in range(1, 4):
+                        winners_at_place = [x for x in standings if x["rank"] == place]
+                        position_prizes.append({"place": place, "amountCents": sum(int(x.get("payoutCents", 0)) for x in winners_at_place), "winnerCount": len(winners_at_place)})
                     detail = {
                         "kind": "weekly", "id": round_row["id"], "name": round_row["name"],
                         "season": round_row["date_range"], "status": round_row["status"],
                         "entryFeeCents": round_row["prize_cents"],
-                        "prizePoolCents": round_row["prize_cents"],
-                        "participantCount": len(standings), "roundCount": 1,
+                        "prizePoolCents": prize_pool_cents,
+                        "prizePoolIsActual": round_row["status"] == "finished",
+                        "positionPrizes": position_prizes,
+                        "participantCount": eligible_count, "roundCount": 1,
                         "rounds": [{"id": round_row["id"], "name": round_row["name"], "number": 1, "status": round_row["status"], "dateRange": round_row["date_range"]}],
-                        "matches": [{"id": m["id"], "startsAt": m["starts_at"], "home": m["home_team"], "away": m["away_team"],
-                            "homeCrestUrl": crest_by_team.get(str(m["home_team"]).strip().casefold()),
-                            "awayCrestUrl": crest_by_team.get(str(m["away_team"]).strip().casefold()),
-                            "homeResult": m["home_result"], "awayResult": m["away_result"], "cancelled": bool(m["cancelled"]), "tournament": m["tournament"] or "", "roundName": round_row["name"], "roundStatus": round_row["status"]} for m in rows],
-                        "standings": [{"id": x["id"], "rank": x["rank"], "name": x["name"], "avatarUrl": x.get("avatarUrl"), "points": x["points"], "exact": x["exact"], "payoutCents": payout_by_user.get(x["id"], 0)} for x in standings],
+                        "matches": [{"id": m["id"], "startsAt": m["starts_at"], "home": m["home_team"], "away": m["away_team"], "homeResult": m["home_result"], "awayResult": m["away_result"], "cancelled": bool(m["cancelled"]), "tournament": m["tournament"] or "", "roundName": round_row["name"], "roundStatus": round_row["status"]} for m in rows],
+                        "standings": [{"id": x["id"], "rank": x["rank"], "name": x["name"], "teamCrestUrl": crest_by_team.get(str(x.get("team") or "").strip().casefold()), "points": x["points"], "exact": x["exact"], "outcomeCorrect": x["outcomeCorrect"], "payoutCents": x.get("payoutCents", 0)} for x in standings],
                     }
             self._send(HTTPStatus.OK, detail)
             return
@@ -5253,17 +5285,6 @@ class FutScoresHandler(BaseHTTPRequestHandler):
             team = str(body.get("team", "")).strip()
             try:
                 phone, pix_key = normalize_profile_contacts(body)
-                avatar_value = body.get("avatarUrl", "")
-                if not isinstance(avatar_value, str):
-                    raise ValueError("O endereço do avatar deve ser um link.")
-                avatar_url = avatar_value.strip()
-                if avatar_url:
-                    parsed_avatar = urlsplit(avatar_url)
-                    if (parsed_avatar.scheme not in ("http", "https") or not parsed_avatar.netloc
-                            or len(avatar_url) > 2048):
-                        raise ValueError("Informe um endereço de imagem HTTP ou HTTPS válido.")
-                else:
-                    avatar_url = None
             except ValueError as exc:
                 self._send(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                 return
@@ -5341,24 +5362,13 @@ class FutScoresHandler(BaseHTTPRequestHandler):
             try:
                 body = self._json_body()
                 phone, pix_key = normalize_profile_contacts(body)
-                avatar_value = body.get("avatarUrl", "")
-                if not isinstance(avatar_value, str):
-                    raise ValueError("O endereço do avatar deve ser um link.")
-                avatar_url = avatar_value.strip()
-                if avatar_url:
-                    parsed_avatar = urlsplit(avatar_url)
-                    if (parsed_avatar.scheme not in ("http", "https") or not parsed_avatar.netloc
-                            or len(avatar_url) > 2048):
-                        raise ValueError("Informe um endereço de imagem HTTP ou HTTPS válido.")
-                else:
-                    avatar_url = None
             except ValueError as exc:
                 self._send(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                 return
             with connect_db() as db:
                 db.execute(
-                    "UPDATE users SET phone = ?, pix_key = ?, avatar_url = ? WHERE id = ?",
-                    (phone, pix_key, avatar_url, user["id"]),
+                    "UPDATE users SET phone = ?, pix_key = ? WHERE id = ?",
+                    (phone, pix_key, user["id"]),
                 )
             self._send(HTTPStatus.OK, {"ok": True})
             return

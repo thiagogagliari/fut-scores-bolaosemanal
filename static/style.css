@@ -923,40 +923,15 @@ a { color: inherit; text-decoration: none; }
   .public-standing-row small { grid-column: 2 / 4; text-align: left; }
 }
 
-
-/* FUTSCORES 2027 — avatares, escudos e pódio da classificação pública */
-.public-standing-row {
-  grid-template-columns: 30px 36px minmax(0, 1fr) 70px 75px;
-}
-.public-standing-rank { font-weight: 800; color: #c7d2df; }
-.public-standing-avatar {
-  position: relative; display: grid; place-items: center; width: 34px; height: 34px;
-  overflow: hidden; border-radius: 50%; background: #233244; color: #8df0b3;
-  font-size: 11px; font-weight: 800; border: 1px solid #3b4c5f;
-}
-.public-standing-avatar img { width: 100%; height: 100%; object-fit: cover; }
-.public-standing-avatar span { position: absolute; inset: 0; display: grid; place-items: center; }
-.public-standing-avatar.has-logo span { display: none; }
-.public-standing-prize { grid-column: 3 / -1; color: #8df0b3; text-align: left !important; font-weight: 700; }
-.public-standing-row.podium-1 { border-color: #c9a443; background: linear-gradient(90deg, rgba(201,164,67,.16), #151f2b 62%); }
-.public-standing-row.podium-1 .public-standing-rank { color: #f4cf65; }
-.public-standing-row.podium-2 { border-color: #8796a8; background: linear-gradient(90deg, rgba(135,150,168,.14), #151f2b 62%); }
-.public-standing-row.podium-2 .public-standing-rank { color: #d4dce5; }
-.public-standing-row.podium-3 { border-color: #a86d45; background: linear-gradient(90deg, rgba(168,109,69,.14), #151f2b 62%); }
-.public-standing-row.podium-3 .public-standing-rank { color: #d99a6e; }
-.public-match-crest {
-  width: 34px; height: 36px; display: grid; place-items: center; position: relative;
-}
-.public-match-crest img { max-width: 32px; max-height: 34px; object-fit: contain; }
-.public-match-crest .public-crest-fallback {
-  display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%;
-  background: #243448; color: #a9f2c4; font-size: 12px; font-weight: 800;
-}
-.public-match-crest.has-logo .public-crest-fallback { display: none; }
+/* Ajustes da classificação pública: escudo do clube e premiação por posição. */
+.public-standing-row { grid-template-columns: 28px 30px minmax(0,1fr) 70px 150px; }
+.public-standing-crest, .public-standing-crest-fallback { width: 26px; height: 26px; object-fit: contain; display: inline-flex; align-items: center; justify-content: center; }
+.public-standing-crest-fallback { border-radius: 50%; background: #263647; font-size: 15px; }
+.public-prize-breakdown { display: flex; flex-wrap: wrap; gap: 10px 18px; margin: 14px 0 4px; padding: 12px 14px; border: 1px solid #293545; border-radius: 9px; background: #111b27; }
+.public-prize-breakdown h3 { flex-basis: 100%; margin: 0; color: #aeb9c8; font-size: 11px; font-weight: 600; }
+.public-prize-breakdown span { display: flex; flex-direction: column; gap: 3px; color: #aeb9c8; font-size: 11px; }
+.public-prize-breakdown strong { color: #8df0b3; font-size: 15px; }
 @media (max-width: 640px) {
-  .public-standing-row { grid-template-columns: 24px 32px minmax(0,1fr) 58px; gap: 7px; }
-  .public-standing-row > small:not(.public-standing-prize) { grid-column: 3 / -1; text-align: left; }
-  .public-standing-prize { grid-column: 3 / -1; }
-  .public-match-crest { width: 30px; height: 32px; }
-  .public-match-crest img { max-width: 28px; max-height: 30px; }
+  .public-standing-row { grid-template-columns: 22px 25px minmax(0,1fr) 55px; }
+  .public-standing-row small { grid-column: 3 / 5; }
 }

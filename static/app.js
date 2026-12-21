@@ -298,7 +298,11 @@ function renderPublicHome() {
     try {
       state.publicDetail = await api(`/api/public/boloes/${kind}/${encodeURIComponent(id)}`);
       state.publicDetailTab = "matches";
-      state.publicDetailRound = "all";
+      const availableRounds = state.publicDetail.rounds || [];
+      const latestRound = availableRounds.reduce((latest, round) =>
+        Number(round.number || 0) > Number(latest?.number || 0) ? round : latest, null);
+      state.publicDetailRound = state.publicDetail.kind === "competition" && latestRound
+        ? String(latestRound.number || 1) : "1";
       renderPublicDetail();
     } catch (error) { toast(error.message, true); }
   }));
@@ -318,34 +322,27 @@ function renderPublicDetail() {
     const score = match.cancelled ? "Anulado" : hasResult ? `${match.homeResult} × ${match.awayResult}` : "Aguardando jogo";
     return `<article class="round-result-match public-detail-match">
       <div class="round-result-match-title"><div class="round-result-teams">
-        <span class="round-result-team"><span class="public-match-crest">${match.homeCrestUrl ? `<img data-team-logo src="${escapeText(match.homeCrestUrl)}" alt="" loading="lazy"><span class="public-crest-fallback">${escapeText(String(match.home || "?").slice(0, 1).toUpperCase())}</span>` : `<span class="public-crest-fallback">${escapeText(String(match.home || "?").slice(0, 1).toUpperCase())}</span>`}</span><strong>${escapeText(match.home)}</strong></span>
+        <span class="round-result-team"><strong>${escapeText(match.home)}</strong></span>
         <strong class="round-result-final-score">${escapeText(score)}</strong>
-        <span class="round-result-team"><span class="public-match-crest">${match.awayCrestUrl ? `<img data-team-logo src="${escapeText(match.awayCrestUrl)}" alt="" loading="lazy"><span class="public-crest-fallback">${escapeText(String(match.away || "?").slice(0, 1).toUpperCase())}</span>` : `<span class="public-crest-fallback">${escapeText(String(match.away || "?").slice(0, 1).toUpperCase())}</span>`}</span><strong>${escapeText(match.away)}</strong></span>
+        <span class="round-result-team"><strong>${escapeText(match.away)}</strong></span>
       </div></div>
       <small class="round-result-match-meta">${escapeText(formatKickoff(match.startsAt))}${match.tournament ? ` · ${escapeText(match.tournament)}` : ""}${match.roundName ? ` · ${escapeText(match.roundName)}` : ""}</small>
     </article>`;
   }).join("");
-  const standings = (detail.standings || []).map((entry) => {
-    const initials = String(entry.name || "?").trim().split(/\\s+/).slice(0, 2).map((part) => part[0]).join("").toUpperCase();
-    const avatar = entry.avatarUrl
-      ? `<img data-team-logo src="${escapeText(entry.avatarUrl)}" alt="" loading="lazy"><span>${escapeText(initials)}</span>`
-      : `<span>${escapeText(initials)}</span>`;
-    const payout = detail.status === "finished" && Number(entry.payoutCents || 0) > 0
-      ? `<small class="public-standing-prize">Prêmio: ${formatCurrency(entry.payoutCents)}</small>`
-      : "";
-    const podium = detail.status === "finished" && entry.rank <= 3 ? ` podium-${entry.rank}` : "";
-    return `<div class="public-standing-row${podium}"><span class="public-standing-rank">${entry.rank}º</span><span class="public-standing-avatar">${avatar}</span><strong>${escapeText(entry.name)}</strong><b>${entry.points} pts</b><small>${entry.exact} exato(s)</small>${payout}</div>`;
-  }).join("");
+  const standings = (detail.standings || []).map((entry) => `<div class="public-standing-row"><span>${entry.rank}º</span>${entry.teamCrestUrl ? `<img class="public-standing-crest" src="${escapeText(entry.teamCrestUrl)}" alt="Escudo do time de ${escapeText(entry.name)}" loading="lazy" onerror="this.style.display='none'">` : `<span class="public-standing-crest-fallback" aria-hidden="true">⚽</span>`}<strong>${escapeText(entry.name)}</strong><b>${entry.points} pts</b><small>${entry.exact} exato(s) · ${entry.outcomeCorrect || 0} resultado(s) correto(s)</small></div>`).join("");
+  const prizeRows = (detail.positionPrizes || []).map((prize) => `<span>${prize.place}º lugar<strong>${formatCurrency(prize.amountCents || 0)}</strong></span>`).join("");
+  const roundOptions = rounds.map((round) => `<option value="${round.number || 1}" ${String(state.publicDetailRound) === String(round.number || 1) ? "selected" : ""}>${escapeText(round.name)}</option>`).join("");
   app.innerHTML = `<header class="public-header"><a class="brand" href="/" data-public-home>FUT<span>//</span>SCORES</a>
     <div class="public-header-actions"><button class="public-login-link" type="button" data-public-auth="login">Entrar</button><button class="primary-button public-register-link" type="button" data-public-auth="register">Criar conta</button></div></header>
     <main class="public-home page-wrap public-detail-page">
       <button type="button" class="auth-back-home" data-public-home>← Voltar aos bolões</button>
       <section class="public-detail-hero"><p class="eyebrow">${detail.status === "finished" ? "Bolão encerrado" : "Bolão disponível"}</p><h1>${escapeText(detail.name)}${detail.kind === "competition" ? ` · ${escapeText(detail.season)}` : ""}</h1>
-      <p>${detail.rounds.length} rodada(s) · ${detail.participantCount} participante(s) · Inscrição ${formatCurrency(detail.entryFeeCents || 0)}</p>
-      <div class="public-detail-stats"><span>Premiação<strong>${formatCurrency(detail.prizePoolCents || 0)}</strong></span><span>Jogos<strong>${matches.length}</strong></span></div>
+      <p>${detail.rounds.length} rodada(s) · ${detail.participantCount} participante(s)</p>
+      <div class="public-detail-stats"><span>Inscrição<strong>${formatCurrency(detail.entryFeeCents || 0)}</strong></span><span>Premiação total${detail.prizePoolIsActual ? " (apurada)" : " (prevista)"}<strong>${formatCurrency(detail.prizePoolCents || 0)}</strong></span><span>Jogos<strong>${matches.length}</strong></span></div>
+      <div class="public-prize-breakdown"><h3>Premiação por posição${detail.prizePoolIsActual ? " · valores registrados" : " · previsão"}</h3>${prizeRows || "<span>Premiação ainda não definida.</span>"}</div>
       <button class="primary-button" type="button" data-public-auth="${detail.status === "finished" ? "login" : "register"}">${detail.status === "finished" ? "Entrar para acompanhar" : "Quero participar"}</button></section>
       <nav class="public-detail-tabs" aria-label="Informações do bolão"><button type="button" data-public-detail-tab="matches" class="${state.publicDetailTab === "matches" ? "active" : ""}">Jogos e resultados</button><button type="button" data-public-detail-tab="standings" class="${state.publicDetailTab === "standings" ? "active" : ""}">Classificação</button></nav>
-      ${state.publicDetailTab === "matches" ? `<section class="public-detail-content"><div class="public-round-filter"><label for="public-round-select">Rodada</label><select id="public-round-select"><option value="all">Todas as rodadas</option>${rounds.map((round) => `<option value="${round.number || 1}" ${String(state.publicDetailRound) === String(round.number || 1) ? "selected" : ""}>${escapeText(round.name)}</option>`).join("")}</select></div><div class="round-result-matches">${matchCards || `<div class="public-empty">Nenhum jogo cadastrado nesta rodada.</div>`}</div></section>` : `<section class="public-detail-content"><h2>Classificação</h2><p class="subtle">Pontuação dos participantes elegíveis. Palpites individuais permanecem privados.</p><div class="public-standing-list">${standings || `<div class="public-empty">A classificação estará disponível após os primeiros resultados.</div>`}</div></section>`}
+      ${state.publicDetailTab === "matches" ? `<section class="public-detail-content"><div class="public-round-filter"><label for="public-round-select">Rodada</label><select id="public-round-select">${detail.kind !== "competition" ? "" : ""}${roundOptions}</select></div><div class="round-result-matches">${matchCards || `<div class="public-empty">Nenhum jogo cadastrado nesta rodada.</div>`}</div></section>` : `<section class="public-detail-content"><h2>Classificação</h2><p class="subtle">Pontuação dos participantes elegíveis. Palpites individuais permanecem privados.</p><div class="public-standing-list">${standings || `<div class="public-empty">A classificação estará disponível após os primeiros resultados.</div>`}</div></section>`}
     </main><footer class="footer"><span>FUTSCORES</span><span>Feito para quem vive futebol ⚽</span></footer>`;
   app.querySelectorAll("[data-public-home]").forEach((button) => button.addEventListener("click", () => { state.publicDetail = null; state.publicDetailRound = "all"; renderPublicHome(); }));
   app.querySelectorAll("[data-public-auth]").forEach((button) => button.addEventListener("click", () => { state.register = button.dataset.publicAuth === "register"; state.authVisible = true; renderAuth(); }));
@@ -970,8 +967,6 @@ function renderPicks() {
       <form class="profile-form" id="profile-form">
         <label>Telefone<input name="phone" type="tel" autocomplete="tel" maxlength="30" value="${escapeText(state.data.user.phone || "")}" placeholder="(11) 99999-9999"></label>
         <label>Chave Pix<input name="pixKey" maxlength="140" value="${escapeText(state.data.user.pixKey || "")}" placeholder="CPF, e-mail, telefone ou chave aleatória"></label>
-        <label>Imagem do avatar (link)<input name="avatarUrl" type="url" maxlength="2048" value="${escapeText(state.data.user.avatarUrl || "")}" placeholder="https://..."></label>
-        <small class="subtle">Use um link público para sua foto. Se deixar vazio, suas iniciais serão exibidas.</small>
         <button class="save-button" type="submit">Salvar dados</button>
       </form>
     </section>
