@@ -1492,9 +1492,18 @@ function renderAdmin() {
   const unpaidPickers = selected
     ? selected.participants.filter((member) => member.hasPicks && !member.paid)
     : [];
+  // Bolões longos têm uma única apuração financeira: a rodada final da temporada.
   const reportRounds = rounds.filter(
-    (round) => !round.competitionId || round.payoutWinners?.length,
+    (round) => !round.competitionId || (
+      round.competitionRoundNumber === round.competitionRoundCount
+      && round.status === "finished"
+    ),
   );
+  const pendingPrizeCents = reportRounds.reduce((total, round) => (
+    total + (round.payoutWinners || []).reduce(
+      (sum, winner) => sum + Math.max(0, (winner.dueCents || 0) - (winner.paidCents || 0)), 0,
+    )
+  ), 0);
   const paymentDeadline = selected?.paymentDeadline
     ? new Date(selected.paymentDeadline).toLocaleString("pt-BR", {
       day: "2-digit", month: "2-digit", year: "numeric",
@@ -1508,13 +1517,14 @@ function renderAdmin() {
       <div class="panel-heading"><div><h2>Relatório financeiro do bolão</h2><span class="subtle">Valores efetivamente entregues aos campeões</span></div></div>
       <div class="payout-report-totals">
         <span>Arrecadado em todas as rodadas <strong>${formatCurrency(state.adminData.totalCollectedCents || 0)}</strong></span>
-        <span>Comissão do administrador (10%) <strong>${formatCurrency(state.adminData.totalAdminFeesCents || 0)}</strong></span>
+        <span>Minha comissão (10% semanal · 15% longo) <strong>${formatCurrency(state.adminData.totalAdminFeesCents || 0)}</strong></span>
+        <span>Premiações pendentes <strong>${formatCurrency(pendingPrizeCents)}</strong></span>
         <span>Prêmios efetivamente pagos <strong>${formatCurrency(state.adminData.totalPaidOutCents || 0)}</strong></span>
       </div>
       <div class="payout-report-list">${reportRounds.map((round) => `<article class="payout-report-round">
         <div class="payout-report-round-heading"><strong>${escapeText(round.competitionName ? `${round.competitionName} · ${round.competitionSeason} · ${round.name}` : round.name)}</strong><span>${escapeText(round.dateRange)}</span></div>
         <div class="payout-report-values"><span>Arrecadado <b>${formatCurrency(round.competitionId ? round.competitionGrossCents || 0 : round.totalCollectedCents || 0)}</b></span>
-          <span>Administrador <b>${formatCurrency(round.competitionId ? round.competitionAdminFeeCents || 0 : round.adminFeeCents || 0)}</b></span>
+          <span>Administrador (${round.adminFeePercent}%) <b>${formatCurrency(round.competitionId ? round.competitionAdminFeeCents || 0 : round.adminFeeCents || 0)}</b></span>
           <span>Prêmio calculado <b>${formatCurrency(round.calculatedPrizeCents || 0)}</b></span>
           <span>Pago <b>${formatCurrency(round.paidOutCents || 0)}</b></span></div>
         ${round.payoutWinners?.length ? `<div class="payout-report-winners">${round.payoutWinners.map((winner) => `<label class="payout-report-winner">
@@ -1643,7 +1653,7 @@ function renderAdmin() {
         ${selected.competitionId
     ? `<p class="admin-scoring-note">Inscrição única de ${formatCurrency(selected.prizeCents)} por participante para toda a temporada. Não há cobrança por rodada.</p>`
     : `<label>Participação por pessoa (R$)<input name="prize" type="number" min="0" max="1000000" step="0.01" required value="${currency(selected.prizeCents)}"></label>
-        <p class="admin-scoring-note">Comissão do administrador: ${selected.adminFeePercent}% do arrecadado nesta rodada.</p>`}
+        <p class="admin-scoring-note">${selected.competitionId ? "Comissão do administrador: 15% do total arrecadado na temporada, calculada uma única vez ao encerrar todas as rodadas." : "Comissão do administrador: 10% do arrecadado nesta rodada semanal."}</p>`}
         <label>Status<select name="status"><option value="active" ${selected.status === "active" ? "selected" : ""}>Em andamento</option><option value="finished" ${selected.status === "finished" ? "selected" : ""}>Encerrada</option></select></label>
         <button class="save-button" type="submit">Salvar rodada</button>
         <button class="delete-button" type="button" data-delete-round="${selected.id}">Excluir rodada</button>
@@ -1726,6 +1736,8 @@ function renderAdmin() {
       <div class="stat-card"><span>Participantes</span><strong>${members.length}</strong></div>
       <div class="stat-card"><span>Partidas na rodada</span><strong>${selected ? selected.matches.length : 0}</strong></div>
       <div class="stat-card"><span>${selected?.competitionId ? "Arrecadado na temporada" : "Arrecadado nesta rodada"}</span><strong>${formatCurrency(selected?.competitionId ? selected.competitionGrossCents || 0 : selected?.totalCollectedCents || 0)}</strong></div>
+      <div class="stat-card"><span>Minha comissão acumulada</span><strong>${formatCurrency(state.adminData.totalAdminFeesCents || 0)}</strong></div>
+      <div class="stat-card"><span>Prêmios pendentes</span><strong>${formatCurrency(pendingPrizeCents)}</strong></div>
       <div class="stat-card"><span>Prêmios já pagos</span><strong>${formatCurrency(state.adminData.totalPaidOutCents || 0)}</strong></div>
     </div>
     ${pixPaymentPanel}

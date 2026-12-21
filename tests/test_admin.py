@@ -2263,14 +2263,14 @@ class AdminApiTests(unittest.TestCase):
             final = season_end["finishedRound"]
             self.assertTrue(final["competitionId"])
             self.assertEqual(final["userRank"], 2)
-            self.assertEqual(final["userPayoutCents"], 540)
-            self.assertEqual(final["poolCents"], 1_800)
+            self.assertEqual(final["userPayoutCents"], 510)
+            self.assertEqual(final["poolCents"], 1_700)
             self.assertEqual(
                 {
                     winner["name"]: winner["payoutCents"]
                     for winner in final["winners"]
                 },
-                {"Campeã da temporada": 1_260, "Rafa Torcedor": 540},
+                {"Campeã da temporada": 1_190, "Rafa Torcedor": 510},
             )
             admin_state = self.request_json(
                 "/api/admin", cookie=self.admin_cookie
@@ -2283,14 +2283,22 @@ class AdminApiTests(unittest.TestCase):
             self.assertEqual(
                 sum(data["adminFeeCents"] for data in competition_rounds), 0
             )
+            self.assertTrue(
+                all(data["adminFeePercent"] == 15 for data in competition_rounds)
+            )
+            weekly_financial = next(
+                data for data in admin_state["rounds"]
+                if data["id"] == weekly_round_id
+            )
+            self.assertEqual(weekly_financial["adminFeePercent"], 10)
             season_financials = next(
                 item
                 for item in admin_state["competitions"]
                 if item["id"] == competition_id
             )
             self.assertEqual(season_financials["grossCents"], 2_000)
-            self.assertEqual(season_financials["adminFeeCents"], 200)
-            self.assertEqual(season_financials["prizePoolCents"], 1_800)
+            self.assertEqual(season_financials["adminFeeCents"], 300)
+            self.assertEqual(season_financials["prizePoolCents"], 1_700)
         finally:
             if competition_id is not None:
                 with app.connect_db() as db:

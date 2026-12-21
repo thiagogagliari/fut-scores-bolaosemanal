@@ -31,6 +31,7 @@ SESSION_SECONDS = 60 * 60 * 24 * 14
 PASSWORD_ITERATIONS = 240_000
 PIX_QR_MAX_BYTES = 512_000
 ADMIN_FEE_PERCENT = 10
+LONG_COMPETITION_FEE_PERCENT = 15
 DB_INTEGRITY_ERRORS: tuple[type[Exception], ...] = (sqlite3.IntegrityError,)
 BRAZIL_TIMEZONE = ZoneInfo("America/Sao_Paulo")
 LEGACY_SCORING_VERSION = 1
@@ -1199,7 +1200,7 @@ def competition_financials(
         eligible_competition_user_ids(db, competition["id"])
     )
     gross_cents = competition["entry_fee_cents"] * eligible_count
-    admin_fee_cents = gross_cents * ADMIN_FEE_PERCENT // 100
+    admin_fee_cents = gross_cents * LONG_COMPETITION_FEE_PERCENT // 100
     return {
         "participantCount": eligible_count,
         "grossCents": gross_cents,
@@ -2292,7 +2293,7 @@ def make_state(
             else 0
         )
         admin_fee_percent = (
-            ADMIN_FEE_PERCENT
+            LONG_COMPETITION_FEE_PERCENT
             if competition
             else active_round["admin_fee_percent"]
             if active_round
@@ -3248,7 +3249,7 @@ def make_admin_state() -> dict[str, object]:
                         // 100
                     ),
                     "adminFeePercent": (
-                        ADMIN_FEE_PERCENT
+                        LONG_COMPETITION_FEE_PERCENT
                         if competition
                         else round_row["admin_fee_percent"]
                     ),
@@ -3276,6 +3277,9 @@ def make_admin_state() -> dict[str, object]:
                     ),
                     "competitionRoundNumber": (
                         round_row["competition_round_number"]
+                    ),
+                    "competitionRoundCount": (
+                        competition["round_count"] if competition else None
                     ),
                     "scoringVersion": round_row["scoring_version"],
                     "finalMatchId": next(
@@ -3425,6 +3429,7 @@ def make_admin_state() -> dict[str, object]:
                     "participantCount": finances["participantCount"],
                     "grossCents": finances["grossCents"],
                     "adminFeeCents": finances["adminFeeCents"],
+                    "adminFeePercent": LONG_COMPETITION_FEE_PERCENT,
                     "prizePoolCents": finances["prizePoolCents"],
                     "payoutPercentages": competition_payout_percentages(competition),
                     "entryOpen": competition_entry_open(db, competition["id"]),
