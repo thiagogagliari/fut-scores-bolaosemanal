@@ -1868,6 +1868,9 @@ function renderApp() {
     ["wallet", `<svg viewBox="0 0 24 24" focusable="false"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 9h18m-5 5h2"/></svg>`, "Carteira"],
     ...(isAdmin ? [["admin", `<svg viewBox="0 0 24 24" focusable="false"><path d="M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8Z"/><path d="m19.4 15 .1.1 1.4 1.1-1.4 2.4-1.7-.7a8 8 0 0 1-1.6.9l-.3 1.8h-2.8l-.3-1.8a8 8 0 0 1-1.6-.9l-1.7.7-1.4-2.4 1.4-1.1a7 7 0 0 1 0-1.9l-1.4-1.1 1.4-2.4 1.7.7a8 8 0 0 1 1.6-.9l.3-1.8h2.8l.3 1.8a8 8 0 0 1 1.6.9l1.7-.7 1.4 2.4-1.4 1.1a7 7 0 0 1 0 1.8Z"/></svg>`, "Administração"]] : []),
   ];
+  const headerWalletBalance = Number(
+    state.data?.walletBalanceCents ?? state.walletData?.balanceCents ?? 0,
+  );
   app.innerHTML = `
     <header class="app-header">
       <a class="brand" href="/">FUT<span>//</span>SCORES</a>
@@ -1876,7 +1879,12 @@ function renderApp() {
           <span class="nav-icon" aria-hidden="true">${icon}</span><span class="nav-label">${label}</span>
         </button>`).join("")}
       </nav>
-      <div class="header-user"><span class="team-user-icon" title="${escapeText(`${state.user.name} · ${state.user.team}`)}">${teamCrest(state.user.team, "avatar-crest")}</span>
+      <div class="header-user">
+        ${!isAdmin ? `<button class="header-wallet-balance" type="button" data-tab="wallet" aria-label="Abrir carteira. Saldo disponível: ${formatCurrency(headerWalletBalance)}" title="Abrir minha carteira">
+          <span class="header-wallet-icon" aria-hidden="true"><svg viewBox="0 0 24 24" focusable="false"><rect x="3" y="5" width="18" height="14" rx="2"></rect><path d="M3 9h18m-5 5h2"></path></svg></span>
+          <span class="header-wallet-copy"><small>MEU SALDO</small><strong>${formatCurrency(headerWalletBalance)}</strong></span>
+        </button>` : ""}
+        <span class="team-user-icon" title="${escapeText(`${state.user.name} · ${state.user.team}`)}">${teamCrest(state.user.team, "avatar-crest")}</span>
         <span class="header-user-name">${escapeText(state.user.name)}</span>
         <button class="icon-button" id="logout" aria-label="Sair" title="Sair">↪</button></div>
     </header>
@@ -1948,6 +1956,7 @@ function renderApp() {
     try {
       await api("/api/wallet/deposits", { method: "POST", body: JSON.stringify(values) });
       state.walletData = await api("/api/wallet");
+      if (state.data) state.data.walletBalanceCents = Number(state.walletData.balanceCents || 0);
       renderApp();
       toast("Solicitação enviada. O saldo será liberado após a conferência do Pix.");
     } catch (error) { toast(error.message, true); }
@@ -2048,7 +2057,10 @@ async function selectTab(tab) {
   if (tab !== "ranking") state.playerProfileId = null;
   try {
     if (tab === "admin" && !state.adminData) state.adminData = await api("/api/admin");
-    if (tab === "wallet") state.walletData = await api("/api/wallet");
+    if (tab === "wallet") {
+      state.walletData = await api("/api/wallet");
+      if (state.data) state.data.walletBalanceCents = Number(state.walletData.balanceCents || 0);
+    }
     state.tab = tab;
     renderApp();
   } catch (error) {
