@@ -220,9 +220,9 @@ a { color: inherit; text-decoration: none; }
 .round-result-teams { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 8px; }
 .round-result-team { display: flex; min-width: 0; flex-direction: column-reverse; align-items: center; gap: 7px; }
 .round-result-team > strong { overflow: hidden; color: #edf2f7; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
-.round-result-crest { width: 30px; height: 34px; flex: 0 0 auto; }
-.round-result-crest .team-crest { width: 30px; height: 34px; }
-.round-result-crest .team-logo { width: 28px; height: 28px; }
+.round-result-crest { width: 30px; height: 30px; flex: 0 0 auto; }
+.round-result-crest .team-crest { width: 30px; height: 30px; }
+.round-result-crest .team-logo { width: 30px; height: 30px; }
 .round-result-final-score { color: #a5f2bd; font-size: 22px; white-space: nowrap; }
 .round-result-match-meta { display: block; margin: -4px 0 10px; color: var(--muted); font-size: 9px; text-align: center; }
 .round-result-match-title span { color: #aeb9c8; }
