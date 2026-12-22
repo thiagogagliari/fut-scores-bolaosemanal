@@ -1151,3 +1151,17 @@ a { color: inherit; text-decoration: none; }
   .logged-pool-meta { flex-wrap: wrap; }
   .logged-pool-action { margin-left: auto; }
 }
+
+/* Acesso aos resultados e classificação a partir do catálogo logado. */
+.logged-pool-detail-action { min-height: 34px; padding: 0 11px; border: 1px solid #315367; border-radius: 9px; color: #c9d8e3; background: #101e29; font: inherit; font-size: 10px; font-weight: 750; cursor: pointer; }
+.logged-pool-detail-action:hover { border-color: #28e99a; color: #39e9a0; }
+.logged-detail-user { color: #b8c8d4; font-size: 12px; font-weight: 700; }
+.logged-public-detail .public-detail-hero { border-color: #285344; box-shadow: 0 12px 35px #0003; }
+.logged-public-detail .public-detail-tabs { position: sticky; top: 72px; z-index: 5; }
+@media (max-width: 760px) {
+  .logged-pool-meta { align-items: stretch; }
+  .logged-pool-meta > strong { margin-right: 0; }
+  .logged-pool-action, .logged-pool-detail-action { flex: 1 1 100%; width: 100%; min-height: 38px; }
+  .logged-public-detail .public-detail-tabs { top: 61px; }
+  .logged-detail-user { max-width: 42vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+}

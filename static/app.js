@@ -1,6 +1,6 @@
 const app = document.querySelector("#app");
 const toastRegion = document.querySelector("#toast-region");
-const state = { user: null, data: null, walletData: null, liveScores: {}, adminData: null, pixPayment: null, teams: [], tab: "picks", selectedMember: null, playerProfileId: null, selectedStandingRound: null, selectedPoolRoundId: null, compareOpen: false, selectedHistory: null, historyQuery: "", selectedAdminRound: null, selectedAdminCompetition: "all", adminLists: { members: { query: "", page: 1 }, teams: { query: "", page: 1 }, tournaments: { query: "", page: 1 } }, register: false, publicCatalog: null, loggedCatalog: null, publicFilter: "active", poolSearch: "", publicDetail: null, publicDetailTab: "matches", authVisible: false };
+const state = { user: null, data: null, walletData: null, liveScores: {}, adminData: null, pixPayment: null, teams: [], tab: "picks", selectedMember: null, playerProfileId: null, selectedStandingRound: null, selectedPoolRoundId: null, compareOpen: false, selectedHistory: null, historyQuery: "", selectedAdminRound: null, selectedAdminCompetition: "all", adminLists: { members: { query: "", page: 1 }, teams: { query: "", page: 1 }, tournaments: { query: "", page: 1 } }, register: false, publicCatalog: null, loggedCatalog: null, publicFilter: "active", poolSearch: "", publicDetail: null, publicDetailTab: "matches", loggedDetail: false, authVisible: false };
 let stateSyncTimer = null;
 let stateSyncInProgress = false;
 let matchClockTimer = null;
@@ -135,7 +135,7 @@ function renderLoggedPoolCatalog() {
       <div class="logged-pool-logo">${item.logoDataUrl ? `<img src="${escapeText(item.logoDataUrl)}" alt="Logo de ${escapeText(title)}" loading="lazy">` : `<span>${escapeText(initials || "FS")}</span>`}</div>
       <div class="logged-pool-info"><span class="logged-pool-status ${item.status}">${item.status === "finished" ? "Encerrado" : "Em andamento"}</span>
         <h3>${escapeText(title)}</h3><p>${escapeText(subtitle)}</p></div>
-      <div class="logged-pool-meta"><span>Inscrição</span><strong>${fee}</strong>${action}</div>
+      <div class="logged-pool-meta"><span>Inscrição</span><strong>${fee}</strong>${action}<button type="button" class="logged-pool-detail-action" data-logged-pool-detail="${item.kind}:${item.id}">Ver jogos e classificação</button></div>
     </article>`;
   }).join("");
   return `<section class="logged-pools-page">
@@ -357,6 +357,7 @@ function renderPublicHome() {
     const [kind, id] = button.dataset.publicDetail.split(":");
     try {
       state.publicDetail = await api(`/api/public/boloes/${kind}/${encodeURIComponent(id)}`);
+      state.loggedDetail = false;
       state.publicDetailTab = "matches";
       const availableRounds = [...(state.publicDetail.rounds || [])].sort((a, b) =>
         Number(a.number || 0) - Number(b.number || 0));
@@ -408,19 +409,20 @@ function renderPublicDetail() {
   }).join("");
   const prizeRows = (detail.positionPrizes || []).map((prize) => `<span>${prize.place}º lugar<strong>${formatCurrency(prize.amountCents || 0)}</strong></span>`).join("");
   const roundOptions = rounds.map((round) => `<option value="${round.number || 1}" ${String(state.publicDetailRound) === String(round.number || 1) ? "selected" : ""}>${escapeText(round.name)}</option>`).join("");
-  app.innerHTML = `<header class="public-header"><a class="brand" href="/" data-public-home>FUT<span>//</span>SCORES</a>
-    <div class="public-header-actions"><button class="public-login-link" type="button" data-public-auth="login">Entrar</button><button class="primary-button public-register-link" type="button" data-public-auth="register">Criar conta</button></div></header>
-    <main class="public-home page-wrap public-detail-page">
-      <button type="button" class="auth-back-home" data-public-home>← Voltar aos bolões</button>
+  app.innerHTML = `<header class="public-header"><a class="brand" href="/" ${state.loggedDetail ? 'data-logged-detail-home' : 'data-public-home'}>FUT<span>//</span>SCORES</a>
+    ${state.loggedDetail ? `<div class="public-header-actions"><span class="logged-detail-user">${escapeText(state.user?.name || "Minha conta")}</span></div>` : `<div class="public-header-actions"><button class="public-login-link" type="button" data-public-auth="login">Entrar</button><button class="primary-button public-register-link" type="button" data-public-auth="register">Criar conta</button></div>`}</header>
+    <main class="public-home page-wrap public-detail-page${state.loggedDetail ? " logged-public-detail" : ""}">
+      <button type="button" class="auth-back-home" ${state.loggedDetail ? 'data-logged-detail-home' : 'data-public-home'}>← ${state.loggedDetail ? "Voltar aos bolões" : "Voltar aos bolões"}</button>
       <section class="public-detail-hero">${detail.logoDataUrl ? `<img class="public-pool-detail-logo" src="${escapeText(detail.logoDataUrl)}" alt="Logo de ${escapeText(detail.name)}">` : ""}<p class="eyebrow">${detail.status === "finished" ? "Bolão encerrado" : "Bolão disponível"}</p><h1>${escapeText(detail.name)}${detail.kind === "competition" ? ` · ${escapeText(detail.season)}` : ""}</h1>
       <p>${detail.rounds.length} rodada(s) · ${detail.participantCount} participante(s)</p>
       <div class="public-detail-stats"><span>Inscrição<strong>${formatCurrency(detail.entryFeeCents || 0)}</strong></span><span>Premiação total${detail.prizePoolIsActual ? " (apurada)" : " (prevista)"}<strong>${formatCurrency(detail.prizePoolCents || 0)}</strong></span><span>Jogos<strong>${matches.length}</strong></span></div>
       <div class="public-prize-breakdown"><h3>Premiação por posição${detail.prizePoolIsActual ? " · valores registrados" : " · previsão"}</h3>${prizeRows || "<span>Premiação ainda não definida.</span>"}</div>
-      <button class="primary-button" type="button" data-public-auth="${detail.status === "finished" ? "login" : "register"}">${detail.status === "finished" ? "Entrar para acompanhar" : "Quero participar"}</button></section>
+      ${state.loggedDetail ? "" : `<button class="primary-button" type="button" data-public-auth="${detail.status === "finished" ? "login" : "register"}">${detail.status === "finished" ? "Entrar para acompanhar" : "Quero participar"}</button>`}</section>
       <nav class="public-detail-tabs" aria-label="Informações do bolão"><button type="button" data-public-detail-tab="matches" class="${state.publicDetailTab === "matches" ? "active" : ""}">Jogos e resultados</button><button type="button" data-public-detail-tab="standings" class="${state.publicDetailTab === "standings" ? "active" : ""}">Classificação</button></nav>
       ${state.publicDetailTab === "matches" ? `<section class="public-detail-content"><div class="public-round-filter"><label for="public-round-select">Rodada</label><select id="public-round-select">${detail.kind !== "competition" ? "" : ""}${roundOptions}</select></div><div class="round-result-matches">${matchCards || `<div class="public-empty">Nenhum jogo cadastrado nesta rodada.</div>`}</div></section>` : `<section class="public-detail-content"><h2>Classificação</h2><p class="subtle">Pontuação dos participantes elegíveis. Palpites individuais permanecem privados.</p><div class="public-standing-list">${standings || `<div class="public-empty">A classificação estará disponível após os primeiros resultados.</div>`}</div></section>`}
     </main><footer class="footer"><span>FUTSCORES</span><span>Feito para quem vive futebol ⚽</span></footer>`;
   app.querySelectorAll("[data-public-home]").forEach((button) => button.addEventListener("click", () => { state.publicDetail = null; state.publicDetailRound = "all"; renderPublicHome(); }));
+  app.querySelectorAll("[data-logged-detail-home]").forEach((button) => button.addEventListener("click", () => { state.publicDetail = null; state.loggedDetail = false; state.tab = "boloes"; renderApp(); }));
   app.querySelectorAll("[data-public-auth]").forEach((button) => button.addEventListener("click", () => { state.register = button.dataset.publicAuth === "register"; state.authVisible = true; renderAuth(); }));
   app.querySelectorAll("[data-public-detail-tab]").forEach((button) => button.addEventListener("click", () => { state.publicDetailTab = button.dataset.publicDetailTab; renderPublicDetail(); }));
   app.querySelector("#public-round-select")?.addEventListener("change", (event) => { state.publicDetailRound = event.target.value; renderPublicDetail(); });
@@ -1996,6 +1998,22 @@ function renderApp() {
   app.querySelectorAll("[data-open-pool-round]").forEach((button) => button.addEventListener("click", () => {
     void selectPoolRound(Number(button.dataset.openPoolRound));
     state.tab = "picks";
+  }));
+  app.querySelectorAll("[data-logged-pool-detail]").forEach((button) => button.addEventListener("click", async () => {
+    const [kind, id] = button.dataset.loggedPoolDetail.split(":");
+    button.disabled = true;
+    try {
+      state.publicDetail = await api(`/api/public/boloes/${kind}/${encodeURIComponent(id)}`);
+      state.loggedDetail = true;
+      state.publicDetailTab = "matches";
+      const rounds = [...(state.publicDetail.rounds || [])].sort((a, b) => Number(a.number || 0) - Number(b.number || 0));
+      const latestRound = rounds[rounds.length - 1];
+      state.publicDetailRound = state.publicDetail.kind === "competition" && latestRound ? String(latestRound.number || 1) : "1";
+      renderPublicDetail();
+    } catch (error) {
+      button.disabled = false;
+      toast(error.message, true);
+    }
   }));
   app.querySelectorAll("[data-logged-join]").forEach((button) => button.addEventListener("click", async () => {
     button.disabled = true;
