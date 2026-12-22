@@ -1101,3 +1101,53 @@ a { color: inherit; text-decoration: none; }
   .match-row .team { font-size: 10px; }
   .match-pick-share-list { grid-template-columns: minmax(0,1fr); }
 }
+
+/* Catálogo de bolões na área autenticada — Etapa 2 */
+.logged-pools-page { display: grid; gap: 22px; }
+.logged-pools-heading { display: flex; align-items: end; justify-content: space-between; gap: 20px; padding: 24px 26px; border: 1px solid var(--line, #233445); border-radius: 18px; background: radial-gradient(ellipse at 90% 0%, rgba(24, 235, 151, .13), transparent 45%), linear-gradient(125deg, #0d1b25, #08121b); }
+.logged-pools-heading h1 { margin: 5px 0 7px; font-size: clamp(25px, 3vw, 34px); letter-spacing: -.035em; }
+.logged-pools-heading p:not(.eyebrow) { margin: 0; color: var(--muted, #9aaab9); font-size: 13px; line-height: 1.55; }
+.logged-pool-counts { display: flex; gap: 9px; flex-wrap: wrap; }
+.logged-pool-counts span { padding: 9px 12px; border: 1px solid #23463f; border-radius: 12px; color: #a8b9c5; background: rgba(3, 18, 24, .75); font-size: 11px; white-space: nowrap; }
+.logged-pool-counts strong { color: #27e99a; font-size: 17px; margin-right: 4px; }
+.logged-pool-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
+.logged-pool-filters { display: flex; align-items: center; gap: 7px; padding: 4px; border: 1px solid #263b4b; border-radius: 13px; background: #08141e; }
+.logged-pool-filters button { border: 0; border-radius: 9px; padding: 9px 15px; color: #a8b8c7; background: transparent; font: inherit; font-size: 12px; cursor: pointer; }
+.logged-pool-filters button.active { color: #04150f; background: #29e99a; font-weight: 800; }
+.logged-pool-search { display: flex; align-items: center; gap: 9px; width: min(360px, 100%); min-height: 42px; padding: 0 13px; border: 1px solid #2a4051; border-radius: 12px; background: #07131d; color: #9fb2c1; }
+.logged-pool-search span { font-size: 23px; line-height: 1; }
+.logged-pool-search input { width: 100%; min-width: 0; border: 0; outline: 0; color: #eef7fb; background: transparent; font: inherit; font-size: 12px; }
+.logged-pool-section-title { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.logged-pool-section-title h2 { margin: 0; font-size: 17px; }
+.logged-pool-section-title span { color: var(--muted, #9aaab9); font-size: 11px; }
+.logged-pool-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 13px; }
+.logged-pool-card { display: grid; grid-template-columns: 58px minmax(0, 1fr); align-items: center; gap: 12px; padding: 15px; border: 1px solid #263f50; border-radius: 15px; background: linear-gradient(135deg, #101e29, #091620); min-width: 0; }
+.logged-pool-card.is-finished { border-color: #293642; background: linear-gradient(135deg, #101923, #0b131c); }
+.logged-pool-logo { display: grid; place-items: center; width: 58px; height: 58px; overflow: hidden; border: 1px solid #2b4a53; border-radius: 13px; background: #06121a; color: #31e99c; font-size: 17px; font-weight: 900; }
+.logged-pool-logo img { width: 100%; height: 100%; object-fit: contain; }
+.logged-pool-info { min-width: 0; }
+.logged-pool-info h3 { margin: 5px 0 4px; overflow-wrap: anywhere; color: #f0f6fa; font-size: 14px; line-height: 1.25; }
+.logged-pool-info p { margin: 0; color: #9aabba; font-size: 11px; line-height: 1.45; }
+.logged-pool-status { display: inline-flex; align-items: center; padding: 4px 8px; border: 1px solid rgba(36, 231, 150, .28); border-radius: 99px; color: #39e9a0; background: rgba(18, 139, 91, .13); font-size: 9px; font-weight: 800; text-transform: uppercase; letter-spacing: .04em; }
+.logged-pool-status.finished { color: #a9b5c2; border-color: #43505d; background: #1a2530; }
+.logged-pool-meta { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; padding-top: 11px; border-top: 1px solid rgba(110, 145, 164, .16); }
+.logged-pool-meta > span { color: #92a5b4; font-size: 10px; }
+.logged-pool-meta > strong { margin-right: auto; color: #f0f7fb; font-size: 13px; }
+.logged-pool-action { min-height: 34px; padding: 0 13px; border: 1px solid #28e99a; border-radius: 9px; color: #04170f; background: #27e99a; font: inherit; font-size: 10px; font-weight: 800; cursor: pointer; }
+.logged-pool-action:disabled { opacity: .6; cursor: wait; }
+.logged-pool-unavailable { color: #9aabba; font-size: 10px; }
+.logged-pool-empty { grid-column: 1 / -1; display: grid; gap: 5px; padding: 28px; border: 1px dashed #334858; border-radius: 14px; color: #eaf3f8; text-align: center; }
+.logged-pool-empty span { color: #9aabba; font-size: 12px; }
+@media (max-width: 760px) {
+  .logged-pools-page { gap: 16px; }
+  .logged-pools-heading { align-items: flex-start; flex-direction: column; padding: 19px; gap: 14px; }
+  .logged-pool-toolbar { align-items: stretch; flex-direction: column; }
+  .logged-pool-filters { width: 100%; }
+  .logged-pool-filters button { flex: 1; padding-inline: 8px; }
+  .logged-pool-search { width: 100%; box-sizing: border-box; }
+  .logged-pool-grid { grid-template-columns: 1fr; gap: 10px; }
+  .logged-pool-card { grid-template-columns: 48px minmax(0, 1fr); padding: 12px; gap: 10px; }
+  .logged-pool-logo { width: 48px; height: 48px; }
+  .logged-pool-meta { flex-wrap: wrap; }
+  .logged-pool-action { margin-left: auto; }
+}

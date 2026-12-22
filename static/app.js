@@ -1,6 +1,6 @@
 const app = document.querySelector("#app");
 const toastRegion = document.querySelector("#toast-region");
-const state = { user: null, data: null, walletData: null, liveScores: {}, adminData: null, pixPayment: null, teams: [], tab: "picks", selectedMember: null, playerProfileId: null, selectedStandingRound: null, selectedPoolRoundId: null, compareOpen: false, selectedHistory: null, historyQuery: "", selectedAdminRound: null, selectedAdminCompetition: "all", adminLists: { members: { query: "", page: 1 }, teams: { query: "", page: 1 }, tournaments: { query: "", page: 1 } }, register: false, publicCatalog: null, publicFilter: "active", publicDetail: null, publicDetailTab: "matches", authVisible: false };
+const state = { user: null, data: null, walletData: null, liveScores: {}, adminData: null, pixPayment: null, teams: [], tab: "picks", selectedMember: null, playerProfileId: null, selectedStandingRound: null, selectedPoolRoundId: null, compareOpen: false, selectedHistory: null, historyQuery: "", selectedAdminRound: null, selectedAdminCompetition: "all", adminLists: { members: { query: "", page: 1 }, teams: { query: "", page: 1 }, tournaments: { query: "", page: 1 } }, register: false, publicCatalog: null, loggedCatalog: null, publicFilter: "active", poolSearch: "", publicDetail: null, publicDetailTab: "matches", authVisible: false };
 let stateSyncTimer = null;
 let stateSyncInProgress = false;
 let matchClockTimer = null;
@@ -92,6 +92,64 @@ function renderPoolSelector() {
     ${showPoolSelect ? `<select id="pool-round-select" data-pool-round-select aria-label="Selecionar bolão">${options}</select>` : ""}
     <small>${activeRound.competitionId ? `${escapeText(activeRound.competitionName)} · ${escapeText(activeRound.competitionSeason)} — escolha uma rodada para palpitar ou consultar seus pontos.` : "Palpites, pagamentos e bônus são independentes em cada bolão."}</small>
     ${competitionSwiper}</section>`;
+}
+
+function renderLoggedPoolCatalog() {
+  const catalog = state.loggedCatalog || { competitions: [], weeklyRounds: [] };
+  const items = [
+    ...(catalog.competitions || []).map((item) => ({ ...item, kind: "competition" })),
+    ...(catalog.weeklyRounds || []).map((item) => ({ ...item, kind: "weekly" })),
+  ];
+  const query = String(state.poolSearch || "").trim().toLocaleLowerCase("pt-BR");
+  const filtered = items.filter((item) => {
+    const statusMatch = state.publicFilter === "all" || item.status === state.publicFilter;
+    const title = `${item.name || ""} ${item.season || ""}`.toLocaleLowerCase("pt-BR");
+    return statusMatch && (!query || title.includes(query));
+  });
+  const activeCount = items.filter((item) => item.status === "active").length;
+  const finishedCount = items.filter((item) => item.status === "finished").length;
+  const availableRounds = state.data.availableRounds || [];
+  const cards = filtered.map((item) => {
+    const title = item.kind === "competition" ? `${item.name} · ${item.season}` : item.name;
+    const fee = item.entryFeeCents ? formatCurrency(item.entryFeeCents) : "A definir";
+    const round = item.kind === "weekly"
+      ? availableRounds.find((entry) => Number(entry.id) === Number(item.id))
+      : availableRounds.filter((entry) => Number(entry.competitionId) === Number(item.id))
+        .sort((a, b) => Number(b.competitionRoundNumber || 0) - Number(a.competitionRoundNumber || 0))[0];
+    const signup = item.kind === "competition"
+      ? (state.data.availableCompetitions || []).find((entry) => Number(entry.id) === Number(item.id))
+      : null;
+    let action = "";
+    if (signup?.status === "open" && signup.entryOpen) {
+      action = `<button type="button" class="logged-pool-action" data-logged-join="${item.id}">Solicitar participação</button>`;
+    } else if (round) {
+      action = `<button type="button" class="logged-pool-action" data-open-pool-round="${round.id}">${item.status === "finished" ? "Ver resultados" : "Acessar bolão"}</button>`;
+    } else {
+      action = `<span class="logged-pool-unavailable">${item.status === "finished" ? "Temporada encerrada" : "Rodadas em breve"}</span>`;
+    }
+    const subtitle = item.kind === "competition"
+      ? `${item.createdRounds || 0} de ${item.roundCount || 0} rodadas · ${item.participantCount || 0} participantes`
+      : `${item.matchCount || 0} jogos · ${item.participantCount || 0} participantes`;
+    const initials = String(item.name || "FS").split(/\s+/).slice(0, 2).map((part) => part[0]).join("").toUpperCase();
+    return `<article class="logged-pool-card ${item.status === "finished" ? "is-finished" : "is-active"}">
+      <div class="logged-pool-logo">${item.logoDataUrl ? `<img src="${escapeText(item.logoDataUrl)}" alt="Logo de ${escapeText(title)}" loading="lazy">` : `<span>${escapeText(initials || "FS")}</span>`}</div>
+      <div class="logged-pool-info"><span class="logged-pool-status ${item.status}">${item.status === "finished" ? "Encerrado" : "Em andamento"}</span>
+        <h3>${escapeText(title)}</h3><p>${escapeText(subtitle)}</p></div>
+      <div class="logged-pool-meta"><span>Inscrição</span><strong>${fee}</strong>${action}</div>
+    </article>`;
+  }).join("");
+  return `<section class="logged-pools-page">
+    <div class="logged-pools-heading"><div><p class="eyebrow">FUTSCORES · COMPETIÇÕES</p><h1>Bolões</h1><p>Escolha uma disputa, acompanhe sua participação e acesse seus palpites.</p></div>
+      <div class="logged-pool-counts"><span><strong>${activeCount}</strong> ativos</span><span><strong>${finishedCount}</strong> encerrados</span></div>
+    </div>
+    <div class="logged-pool-toolbar"><div class="logged-pool-filters" role="group" aria-label="Filtrar bolões">
+      <button type="button" data-logged-pool-filter="all" class="${state.publicFilter === "all" ? "active" : ""}">Todos</button>
+      <button type="button" data-logged-pool-filter="active" class="${state.publicFilter === "active" ? "active" : ""}">Ativos</button>
+      <button type="button" data-logged-pool-filter="finished" class="${state.publicFilter === "finished" ? "active" : ""}">Encerrados</button>
+    </div><label class="logged-pool-search"><span aria-hidden="true">⌕</span><input type="search" data-logged-pool-search placeholder="Pesquisar bolão ou campeonato..." value="${escapeText(state.poolSearch)}"></label></div>
+    <div class="logged-pool-section-title"><h2>Disputas disponíveis</h2><span>${filtered.length} bolão(ões)</span></div>
+    <div class="logged-pool-grid">${cards || `<div class="logged-pool-empty"><strong>Nenhum bolão encontrado</strong><span>Tente mudar o filtro ou a pesquisa.</span></div>`}</div>
+  </section>`;
 }
 
 function renderCompetitionJoinPanel() {
@@ -1850,7 +1908,9 @@ function renderApp() {
     && activeNav === "picks"
     && state.data.round.status === "finished"
     && Boolean(state.data.finishedRound);
-  const mainContent = activeNav === "admin"
+  const mainContent = activeNav === "boloes"
+    ? renderLoggedPoolCatalog()
+    : activeNav === "admin"
     ? `<section class="admin-title"><p class="eyebrow">Painel de controle</p><h1>Administração</h1><p class="round-subtitle">Organize rodadas, jogos, placares e pagamentos.</p></section>${renderAdmin()}`
     : activeNav === "picks"
       ? showFinalReportOnly
@@ -1862,7 +1922,7 @@ function renderApp() {
           ? renderWallet()
           : renderHistory();
   const navItems = [
-    ...(!isAdmin ? [["picks", `<svg viewBox="0 0 24 24" focusable="false"><circle cx="12" cy="12" r="9"/><path d="m12 7 3 2v4l-3 2-3-2V9l3-2Z"/><path d="m9 9-4-1m4 7-3 4m9-4 3 4m0-11 4-1m-7 0V3m-3 16v2"/></svg>`, "Meus palpites"]] : []),
+    ...(!isAdmin ? [["picks", `<svg viewBox="0 0 24 24" focusable="false"><circle cx="12" cy="12" r="9"/><path d="m12 7 3 2v4l-3 2-3-2V9l3-2Z"/><path d="m9 9-4-1m4 7-3 4m9-4 3 4m0-11 4-1m-7 0V3m-3 16v2"/></svg>`, "Meus palpites"], ["boloes", `<svg viewBox="0 0 24 24" focusable="false"><path d="M4 5.5 12 2l8 3.5v13L12 22l-8-3.5v-13Z"/><path d="M4 5.5 12 9l8-3.5M12 9v13M8 3.8l8 3.5"/></svg>`, "Bolões"]] : []),
     ["ranking", `<svg viewBox="0 0 24 24" focusable="false"><path d="M8 21h8m-4-4v4m-5-17h10v5a5 5 0 0 1-10 0V4Z"/><path d="M7 6H4v2a4 4 0 0 0 4 4m9-6h3v2a4 4 0 0 1-4 4"/></svg>`, "Classificação"],
     ["history", `<svg viewBox="0 0 24 24" focusable="false"><path d="M3 12a9 9 0 1 0 2.64-6.36L3 8"/><path d="M3 4v4h4m5-1v5l3 2"/></svg>`, "Histórico"],
     ["wallet", `<svg viewBox="0 0 24 24" focusable="false"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 9h18m-5 5h2"/></svg>`, "Carteira"],
@@ -1921,6 +1981,37 @@ function renderApp() {
     state.compareOpen = false;
     renderApp();
   });
+  app.querySelectorAll("[data-logged-pool-filter]").forEach((button) => button.addEventListener("click", () => {
+    state.publicFilter = button.dataset.loggedPoolFilter;
+    renderApp();
+  }));
+  app.querySelector("[data-logged-pool-search]")?.addEventListener("input", (event) => {
+    state.poolSearch = event.currentTarget.value;
+    const cursor = event.currentTarget.selectionStart;
+    renderApp();
+    const replacement = app.querySelector("[data-logged-pool-search]");
+    replacement?.focus();
+    replacement?.setSelectionRange(cursor, cursor);
+  });
+  app.querySelectorAll("[data-open-pool-round]").forEach((button) => button.addEventListener("click", () => {
+    void selectPoolRound(Number(button.dataset.openPoolRound));
+    state.tab = "picks";
+  }));
+  app.querySelectorAll("[data-logged-join]").forEach((button) => button.addEventListener("click", async () => {
+    button.disabled = true;
+    try {
+      await api(`/api/competitions/${button.dataset.loggedJoin}/participation`, { method: "POST", body: JSON.stringify({}) });
+      state.data = await fetchUserState();
+      state.user = state.data.user;
+      state.teams = state.data.teams;
+      state.loggedCatalog = await api("/api/public/boloes");
+      renderApp();
+      toast("Solicitação enviada. A inscrição será confirmada após a conferência do pagamento.");
+    } catch (error) {
+      button.disabled = false;
+      toast(error.message, true);
+    }
+  }));
   app.querySelector("[data-pool-round-select]")?.addEventListener("change", (event) => {
     void selectPoolRound(Number(event.currentTarget.value));
   });
@@ -2057,6 +2148,7 @@ async function selectTab(tab) {
   if (tab !== "ranking") state.playerProfileId = null;
   try {
     if (tab === "admin" && !state.adminData) state.adminData = await api("/api/admin");
+    if (tab === "boloes") state.loggedCatalog = await api("/api/public/boloes");
     if (tab === "wallet") {
       state.walletData = await api("/api/wallet");
       if (state.data) state.data.walletBalanceCents = Number(state.walletData.balanceCents || 0);
