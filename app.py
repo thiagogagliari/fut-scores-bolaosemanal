@@ -2230,6 +2230,53 @@ def available_user_rounds(
     return filtered
 
 
+def preferred_competition_round_ids(
+    db: Any, competition_ids: set[int],
+) -> dict[int, int]:
+    """Choose the calendar's first unresolved round, not the last registered.
+
+    The same selection is used for the catalog, account and public detail.
+    Missing results in a started round remain pending; completed and cancelled
+    games do not hold the selection. A single grouped query serves all seasons.
+    """
+    if not competition_ids:
+        return {}
+    placeholders = ", ".join("?" for _ in competition_ids)
+    rows = db.execute(
+        f"""
+        SELECT r.id, r.competition_id, r.competition_round_number, r.status,
+               c.status AS competition_status, COUNT(m.id) AS match_count,
+               MIN(CASE WHEN m.cancelled = FALSE
+                         AND (m.home_result IS NULL OR m.away_result IS NULL)
+                        THEN julianday(m.starts_at) END) AS pending_start
+        FROM rounds r JOIN competitions c ON c.id = r.competition_id
+        LEFT JOIN matches m ON m.round_id = r.id
+        WHERE r.competition_id IN ({placeholders})
+        GROUP BY r.id, r.competition_id, r.competition_round_number, r.status, c.status
+        ORDER BY r.competition_id, r.competition_round_number, r.id
+        """,
+        tuple(sorted(competition_ids)),
+    ).fetchall()
+    grouped: dict[int, list] = {}
+    for row in rows:
+        grouped.setdefault(row["competition_id"], []).append(row)
+    preferred = {}
+    for competition_id, rounds in grouped.items():
+        latest = rounds[-1]
+        if latest["competition_status"] == "finished":
+            preferred[competition_id] = latest["id"]
+            continue
+        open_rounds = [r for r in rounds if r["status"] != "finished"]
+        pending = [r for r in open_rounds if r["pending_start"] is not None]
+        selected = min(
+            pending, key=lambda r: (r["pending_start"], r["competition_round_number"] or 0, r["id"])
+        ) if pending else next(
+            (r for r in open_rounds if not r["match_count"]), latest
+        )
+        preferred[competition_id] = selected["id"]
+    return preferred
+
+
 def preferred_active_round(
     db: sqlite3.Connection,
     requested_round_id: int | None = None,
@@ -2337,6 +2384,7 @@ def make_account_overview(db: Any, user_id: int) -> dict[str, object]:
         """,
         (user_id,),
     ).fetchall()
+    preferred_rounds = preferred_competition_round_ids(db, {row["id"] for row in competitions})
     for row in competitions:
         eligible = user_id in eligible_competition_user_ids(db, row["id"])
         rounds = db.execute(
@@ -2346,8 +2394,6 @@ def make_account_overview(db: Any, user_id: int) -> dict[str, object]:
             """,
             (row["id"],),
         ).fetchall()
-        latest = next((r for r in rounds if r["status"] == "active"), None)
-        latest = latest or (rounds[0] if rounds else None)
         standing = next(
             (s for s in make_competition_standings(db, row) if s["id"] == user_id),
             None,
@@ -2356,7 +2402,7 @@ def make_account_overview(db: Any, user_id: int) -> dict[str, object]:
             "kind": "competition", "id": row["id"], "name": row["name"],
             "period": row["season"], "status": row["status"],
             "logoDataUrl": row["logo_data_url"],
-            "roundId": latest["id"] if latest and eligible else None,
+            "roundId": preferred_rounds.get(row["id"]) if eligible else None,
             "participation": "paid" if eligible else (
                 "ineligible" if not competition_entry_open(db, row["id"]) or row["user_paid"] else "pending"
             ),
@@ -2510,6 +2556,9 @@ def make_state(
             for row in db.execute("SELECT * FROM teams ORDER BY name COLLATE NOCASE")
         ]
         available_round_rows = available_user_rounds(db, user_id)
+        preferred_rounds = preferred_competition_round_ids(
+            db, {row["competition_id"] for row in available_round_rows if row["competition_id"] is not None}
+        )
         user_wallet_balance_cents = wallet_balance_cents(db, user_id)
         available_competitions = []
         if user["role"] == "player":
@@ -3332,6 +3381,7 @@ def make_state(
                     "competitionSeason": row["competition_season"],
                     "competitionRoundNumber": row["competition_round_number"],
                     "points": competition_round_points.get(row["id"]),
+                    "preferredInCompetition": preferred_rounds.get(row["competition_id"]) == row["id"],
                 }
                 for row in available_round_rows
             ],
@@ -5725,6 +5775,10 @@ class FutScoresHandler(BaseHTTPRequestHandler):
                         (pool_id,),
                     ).fetchall()
                     round_ids = [row["id"] for row in rounds]
+                    preferred_id = preferred_competition_round_ids(db, {pool_id}).get(pool_id)
+                    initial_round_number = next(
+                        (r["competition_round_number"] for r in rounds if r["id"] == preferred_id), 1
+                    )
                     matches = []
                     for round_row in rounds:
                         for match in db.execute(
@@ -5774,6 +5828,7 @@ class FutScoresHandler(BaseHTTPRequestHandler):
                         "prizePoolIsActual": competition["status"] == "finished",
                         "positionPrizes": position_prizes,
                         "participantCount": financials["participantCount"],
+                        "initialRoundNumber": initial_round_number,
                         "rounds": [{"id": r["id"], "name": r["name"], "number": r["competition_round_number"], "status": r["status"], "dateRange": r["date_range"]} for r in rounds],
                         "matches": matches,
                         "standings": [{"id": x["id"], "rank": x["rank"], "name": x["name"], "teamCrestUrl": crest_by_team.get(str(x.get("team") or "").strip().casefold()), "points": x["points"], "exact": x["exact"], "outcomeCorrect": x["outcomeCorrect"], "payoutCents": x.get("payoutCents", 0)} for x in standings],

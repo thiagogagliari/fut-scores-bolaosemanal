@@ -55,6 +55,15 @@ async function fetchUserState(roundId = state.selectedPoolRoundId) {
   return data;
 }
 
+function preferredLoggedCompetitionRound(competitionId, status) {
+  const rounds = (state.data?.availableRounds || [])
+    .filter(round => Number(round.competitionId) === Number(competitionId))
+    .sort((a, b) => Number(a.competitionRoundNumber || 0) - Number(b.competitionRoundNumber || 0) || a.id - b.id);
+  if (status === "finished") return rounds.at(-1);
+  return rounds.find(round => round.preferredInCompetition)
+    || rounds.find(round => round.status !== "finished") || rounds.at(-1);
+}
+
 function renderPoolSelector() {
   const rounds = state.data.availableRounds || [];
   const activeRound = state.data.round;
@@ -64,8 +73,8 @@ function renderPoolSelector() {
     : [];
   const poolKeys = new Set(rounds.map((round) => round.competitionId || "weekly"));
   const showPoolSelect = poolKeys.size > 1;
-  const currentCompetitionRound = competitionRounds.find((round) => round.status === "active")
-    || competitionRounds[competitionRounds.length - 1];
+  const currentCompetitionRound = activeRound.competitionId
+    ? preferredLoggedCompetitionRound(activeRound.competitionId) : null;
   const totalPoints = state.data.competition?.standings?.find(
     (standing) => standing.id === state.user.id,
   )?.points || 0;
@@ -120,8 +129,7 @@ function renderLoggedPoolCatalog() {
     const fee = item.entryFeeCents ? formatCurrency(item.entryFeeCents) : "A definir";
     const round = item.kind === "weekly"
       ? availableRounds.find((entry) => Number(entry.id) === Number(item.id))
-      : availableRounds.filter((entry) => Number(entry.competitionId) === Number(item.id))
-        .sort((a, b) => Number(b.competitionRoundNumber || 0) - Number(a.competitionRoundNumber || 0))[0];
+      : preferredLoggedCompetitionRound(item.id, item.status);
     const signup = item.kind === "competition"
       ? (state.data.availableCompetitions || []).find((entry) => Number(entry.id) === Number(item.id))
       : null;
@@ -386,6 +394,9 @@ function getInitialPublicDetailRound(detail) {
   const rounds = [...(detail.rounds || [])].sort((a, b) =>
     Number(a.number || 1) - Number(b.number || 1));
   const lastRound = rounds[rounds.length - 1];
+  if (detail.initialRoundNumber != null && rounds.some(round => Number(round.number) === Number(detail.initialRoundNumber))) {
+    return String(detail.initialRoundNumber);
+  }
   if (detail.status === "finished") return String(lastRound?.number || 1);
 
   const matchesByRound = new Map();
@@ -529,6 +540,21 @@ function renderAuth() {
   app.querySelector("#auth-form").addEventListener("submit", submitAuth);
 }
 
+async function openInitialPlayerCatalog() {
+  const [pixPayment, catalog] = await Promise.all([
+    api("/api/payment-info"), api("/api/public/boloes"),
+  ]);
+  state.pixPayment = pixPayment;
+  state.loggedCatalog = catalog;
+  state.publicFilter = "active";
+  state.poolSearch = "";
+  state.publicDetail = null;
+  state.loggedDetail = false;
+  state.tab = "boloes";
+  state.poolSection = "picks";
+  startStateSync();
+}
+
 async function submitAuth(event) {
   event.preventDefault();
   const form = new FormData(event.currentTarget);
@@ -540,6 +566,7 @@ async function submitAuth(event) {
     state.user = result.user;
     state.adminSection = "overview";
     state.register = false;
+    state.selectedPoolRoundId = null;
     state.data = await fetchUserState();
     shownWalletActivityIds.clear();
     observeWalletActivity(state.data.walletActivity || [], true);
@@ -549,10 +576,7 @@ async function submitAuth(event) {
       state.adminData = await api("/api/admin");
       state.tab = "admin";
     } else {
-      state.pixPayment = await api("/api/payment-info");
-      state.tab = "picks";
-      state.poolSection = "picks";
-      startStateSync();
+      await openInitialPlayerCatalog();
     }
     renderApp();
     toast(`Bem-vindo(a), ${result.user.name}!`);
@@ -892,7 +916,7 @@ async function fetchLiveScoreEvent(eventId) {
 }
 
 async function syncLiveScoreEvents() {
-  if (!state.user || !state.data?.round?.matches || liveScoreSyncInProgress) return;
+  if (!state.user || state.tab === "boloes" || state.loggedDetail || !state.data?.round?.matches || liveScoreSyncInProgress) return;
   if (document.visibilityState === "hidden") return;
   const matches = state.data.round.matches.filter((match) => match.sofascoreId && match.started && !match.cancelled && !(["finished", "cancelled"].includes(state.liveScores?.[match.id]?.statusType)));
   if (!matches.length) return;
@@ -1688,8 +1712,10 @@ function renderAccountPoolCard(pool) {
   const initials = String(pool.name || "FS").split(/\s+/).filter(Boolean).slice(0, 2).map(part => part[0]).join("").toUpperCase();
   const status = pool.status === "finished" ? "Encerrado" : "Ativo";
   const participation = {paid: "Inscrição confirmada", pending: "Inscrição pendente", ineligible: "Não elegível"}[pool.participation] || "Não confirmada";
-  const canOpen = pool.status === "active" && pool.roundId &&
-    (state.data.availableRounds || []).some(round => Number(round.id) === Number(pool.roundId));
+  const preferredRoundId = pool.kind === "competition"
+    ? preferredLoggedCompetitionRound(pool.id, pool.status)?.id : pool.roundId;
+  const canOpen = pool.status === "active" && pool.roundId && preferredRoundId &&
+    (state.data.availableRounds || []).some(round => Number(round.id) === Number(preferredRoundId));
   return `<article class="account-pool-card">
     <div class="account-pool-top">
       <div class="logged-pool-logo">${pool.logoDataUrl ? `<img src="${escapeText(pool.logoDataUrl)}" alt="Logo de ${escapeText(title)}" loading="lazy">` : escapeText(initials)}</div>
@@ -1697,7 +1723,7 @@ function renderAccountPoolCard(pool) {
     </div>
     <div class="account-pool-stats"><span>Posição<strong>${pool.rank == null ? "—" : pool.rank + "º"}</strong></span><span>Pontos<strong>${pool.points}</strong></span><span>Prêmio recebido<strong>${formatCurrency(pool.payoutCents)}</strong></span></div>
     <div class="account-pool-actions">
-      ${canOpen ? `<button class="save-button" type="button" data-open-pool-round="${pool.roundId}">Meus palpites</button>` : ""}
+      ${canOpen ? `<button class="save-button" type="button" data-open-pool-round="${preferredRoundId}">Meus palpites</button>` : ""}
       <button class="logged-pool-detail-action" type="button" data-logged-pool-detail="${pool.kind}:${pool.id}">Jogos e classificação</button>
     </div>
   </article>`;
@@ -2780,7 +2806,11 @@ function renderApp() {
   const readOnlyPoolSection = activeNav === "picks" && hasActivePoolNavigation() && activePoolSection() !== "picks";
   // A agenda usa apenas os horários cadastrados, sem reiniciar consultas de placar.
   const showingAgenda = activeNav === "account" && state.accountSection === "agenda";
-  startMatchClockTimer(!readOnlyPoolSection && !showingAgenda);
+  if (activeNav === "boloes" && liveScoreTimer !== null) {
+    window.clearInterval(liveScoreTimer);
+    liveScoreTimer = null;
+  }
+  startMatchClockTimer(activeNav !== "boloes" && !readOnlyPoolSection && !showingAgenda);
 }
 
 async function selectTab(tab) {
@@ -3596,11 +3626,7 @@ async function start() {
       state.adminData = await api("/api/admin");
       state.tab = "admin";
     } else {
-      state.pixPayment = await api("/api/payment-info");
-      showMatchReminderNotifications(state.data.notifications || [], state.data.round.id);
-      state.tab = "picks";
-      state.poolSection = "picks";
-      startStateSync();
+      await openInitialPlayerCatalog();
     }
     renderApp();
   } catch (error) {
