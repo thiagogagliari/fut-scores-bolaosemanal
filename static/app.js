@@ -1,6 +1,6 @@
 const app = document.querySelector("#app");
 const toastRegion = document.querySelector("#toast-region");
-const state = { user: null, data: null, walletData: null, liveScores: {}, adminData: null, pixPayment: null, teams: [], tab: "picks", selectedMember: null, playerProfileId: null, selectedStandingRound: null, selectedPoolRoundId: null, compareOpen: false, selectedHistory: null, historyQuery: "", selectedAdminRound: null, selectedAdminCompetition: "all", adminLists: { members: { query: "", page: 1 }, teams: { query: "", page: 1 }, tournaments: { query: "", page: 1 } }, register: false, publicCatalog: null, loggedCatalog: null, publicFilter: "active", poolSearch: "", publicDetail: null, publicDetailTab: "matches", loggedDetail: false, authVisible: false };
+const state = { user: null, data: null, walletData: null, accountData: null, accountSection: "overview", accountPoolFilter: "active", loggedDetailReturnTab: "boloes", liveScores: {}, adminData: null, pixPayment: null, teams: [], tab: "picks", selectedMember: null, playerProfileId: null, selectedStandingRound: null, selectedPoolRoundId: null, compareOpen: false, selectedHistory: null, historyQuery: "", selectedAdminRound: null, selectedAdminCompetition: "all", adminLists: { members: { query: "", page: 1 }, teams: { query: "", page: 1 }, tournaments: { query: "", page: 1 } }, register: false, publicCatalog: null, loggedCatalog: null, publicFilter: "active", poolSearch: "", publicDetail: null, publicDetailTab: "matches", loggedDetail: false, authVisible: false };
 let stateSyncTimer = null;
 let stateSyncInProgress = false;
 let matchClockTimer = null;
@@ -422,7 +422,7 @@ function renderPublicDetail() {
       ${state.publicDetailTab === "matches" ? `<section class="public-detail-content"><div class="public-round-filter"><label for="public-round-select">Rodada</label><select id="public-round-select">${detail.kind !== "competition" ? "" : ""}${roundOptions}</select></div><div class="round-result-matches">${matchCards || `<div class="public-empty">Nenhum jogo cadastrado nesta rodada.</div>`}</div></section>` : `<section class="public-detail-content"><h2>Classificação</h2><p class="subtle">Pontuação dos participantes elegíveis. Palpites individuais permanecem privados.</p><div class="public-standing-list">${standings || `<div class="public-empty">A classificação estará disponível após os primeiros resultados.</div>`}</div></section>`}
     </main><footer class="footer"><span>FUTSCORES</span><span>Feito para quem vive futebol ⚽</span></footer>`;
   app.querySelectorAll("[data-public-home]").forEach((button) => button.addEventListener("click", () => { state.publicDetail = null; state.publicDetailRound = "all"; renderPublicHome(); }));
-  app.querySelectorAll("[data-logged-detail-home]").forEach((button) => button.addEventListener("click", () => { state.publicDetail = null; state.loggedDetail = false; state.tab = "boloes"; renderApp(); }));
+  app.querySelectorAll("[data-logged-detail-home]").forEach((button) => button.addEventListener("click", () => { state.publicDetail = null; state.loggedDetail = false; state.tab = state.loggedDetailReturnTab || "boloes"; renderApp(); }));
   app.querySelectorAll("[data-public-auth]").forEach((button) => button.addEventListener("click", () => { state.register = button.dataset.publicAuth === "register"; state.authVisible = true; renderAuth(); }));
   app.querySelectorAll("[data-public-detail-tab]").forEach((button) => button.addEventListener("click", () => { state.publicDetailTab = button.dataset.publicDetailTab; renderPublicDetail(); }));
   app.querySelector("#public-round-select")?.addEventListener("change", (event) => { state.publicDetailRound = event.target.value; renderPublicDetail(); });
@@ -1339,6 +1339,73 @@ function renderStandings() {
   return `${generalPanel}${roundPanel}`;
 }
 
+function renderAccountNavigation(section = state.accountSection) {
+  const items = [["overview", "Visão geral"], ["wallet", "Carteira"], ["pools", "Meus bolões"], ["profile", "Meu perfil"]];
+  return `<nav class="account-tabs" aria-label="Minha conta">${items.map(([key, label]) =>
+    `<button type="button" data-account-section="${key}" class="${section === key ? "active" : ""}" ${section === key ? 'aria-current="page"' : ""}>${label}</button>`
+  ).join("")}</nav>`;
+}
+
+function renderAccountPoolCard(pool) {
+  const title = pool.kind === "competition" ? `${pool.name} · ${pool.period}` : pool.name;
+  const initials = String(pool.name || "FS").split(/\s+/).filter(Boolean).slice(0, 2).map(part => part[0]).join("").toUpperCase();
+  const status = pool.status === "finished" ? "Encerrado" : "Ativo";
+  const participation = {paid: "Inscrição confirmada", pending: "Inscrição pendente", ineligible: "Não elegível"}[pool.participation] || "Não confirmada";
+  const canOpen = pool.status === "active" && pool.roundId &&
+    (state.data.availableRounds || []).some(round => Number(round.id) === Number(pool.roundId));
+  return `<article class="account-pool-card">
+    <div class="account-pool-top">
+      <div class="logged-pool-logo">${pool.logoDataUrl ? `<img src="${escapeText(pool.logoDataUrl)}" alt="Logo de ${escapeText(title)}" loading="lazy">` : escapeText(initials)}</div>
+      <div><span class="logged-pool-status ${pool.status === "finished" ? "finished" : ""}">${status}</span><h3>${escapeText(title)}</h3><small>${pool.kind === "weekly" ? escapeText(pool.period || "") + " · " : ""}${participation}</small></div>
+    </div>
+    <div class="account-pool-stats"><span>Posição<strong>${pool.rank == null ? "—" : pool.rank + "º"}</strong></span><span>Pontos<strong>${pool.points}</strong></span><span>Prêmio recebido<strong>${formatCurrency(pool.payoutCents)}</strong></span></div>
+    <div class="account-pool-actions">
+      ${canOpen ? `<button class="save-button" type="button" data-open-pool-round="${pool.roundId}">Meus palpites</button>` : ""}
+      <button class="logged-pool-detail-action" type="button" data-logged-pool-detail="${pool.kind}:${pool.id}">Jogos e classificação</button>
+    </div>
+  </article>`;
+}
+
+function renderAccount() {
+  const account = state.accountData;
+  const summary = account?.summary;
+  const pools = account?.pools || [];
+  const section = state.accountSection || "overview";
+  const balance = Number(state.data.walletBalanceCents ?? state.walletData?.balanceCents ?? 0);
+  const metrics = summary ? [
+    ["Bolões confirmados", summary.active + summary.finished],
+    ["Títulos conquistados", summary.titles],
+    ["Pontos acumulados", summary.points],
+    ["Placares exatos", summary.exact],
+    ["Resultados corretos", summary.outcomeCorrect],
+    ["Prêmios recebidos", formatCurrency(summary.payoutCents)],
+  ] : [];
+  const profile = `<section class="panel account-profile"><div class="panel-heading"><h2>Meu cadastro</h2></div>
+    <div class="account-profile-fields"><span>Nome<strong>${escapeText(state.user.name)}</strong></span><span>E-mail<strong>${escapeText(state.user.email)}</strong></span><span>Time do coração<strong>${escapeText(state.user.team)}</strong></span></div>
+    <div class="panel-heading"><div><h2>Dados para premiação</h2><span class="subtle">Apenas a administração tem acesso a estes dados para confirmar a premiação.</span></div></div>
+    <form class="profile-form" id="profile-form"><label>Telefone<input name="phone" type="tel" autocomplete="tel" maxlength="30" value="${escapeText(state.data.user.phone || "")}" placeholder="(11) 99999-9999"></label>
+      <label>Chave Pix<input name="pixKey" maxlength="140" value="${escapeText(state.data.user.pixKey || "")}" placeholder="CPF, e-mail, telefone ou chave aleatória"></label>
+      <button class="save-button" type="submit">Salvar dados</button></form></section>`;
+  const filter = state.accountPoolFilter || "active";
+  const filtered = pools.filter(pool => filter === "all" || pool.status === filter);
+  const active = pools.filter(pool => pool.status === "active");
+  const cards = (items) => `<div class="account-pool-grid">${items.length ? items.map(renderAccountPoolCard).join("") : '<p class="empty-note">Nenhuma participação nesta lista.</p>'}</div>`;
+  const overview = `<section class="account-metrics-section"><div class="account-section-title"><h2>Meu desempenho</h2><button class="member-action" type="button" data-account-refresh>Atualizar</button></div>
+      <div class="account-metrics">${metrics.map(([label, value]) => `<article class="account-metric"><span>${label}</span><strong>${value}</strong></article>`).join("")}</div>
+      <p class="subtle">Pontuação e acertos das participações elegíveis; títulos apenas de bolões encerrados. Premiações efetivamente registradas.</p>
+    </section>
+    <section><div class="account-section-title"><h2>Meus bolões ativos</h2><button class="member-action" type="button" data-account-section="pools">Ver todos</button></div>${cards(active.slice(0, 4))}</section>`;
+  const poolSection = `<section><div class="account-section-title"><h2>Minhas participações</h2><button class="member-action" type="button" data-account-refresh>Atualizar</button></div><div class="logged-pool-filters account-pool-filters" role="group" aria-label="Filtrar minhas participações">${[["active", "Ativos"], ["finished", "Encerrados"], ["all", "Todos"]].map(([key, label]) => `<button type="button" data-account-pool-filter="${key}" class="${filter === key ? "active" : ""}" aria-pressed="${filter === key}">${label}</button>`).join("")}</div>${cards(filtered)}</section>`;
+  return `<section class="account-page">
+    <div class="account-hero">
+      <div class="account-identity">${teamCrest(state.user.team, "account-crest")}<div><h1>Minha conta</h1><strong>${escapeText(state.user.name)}</strong><span>${escapeText(state.user.team)}</span></div></div>
+      <div class="account-balance"><span>Saldo disponível</span><strong>${formatCurrency(balance)}</strong><button type="button" class="save-button" data-tab="wallet">Abrir carteira</button></div>
+    </div>
+    ${renderAccountNavigation(section)}
+    ${section === "profile" ? profile : !account ? '<p class="empty-note">Não foi possível carregar seu painel. <button type="button" class="member-action" data-account-refresh>Tentar novamente</button></p>' : section === "pools" ? poolSection : overview}
+  </section>`;
+}
+
 function renderWallet() {
   const wallet = state.walletData || { balanceCents: 0, transactions: [], deposits: [], pix: {} };
   const pix = wallet.pix || {};
@@ -1920,16 +1987,19 @@ function renderApp() {
         : `${renderCompetitionJoinPanel()}${renderRoundHero()}${renderPoolSelector()}${renderPaymentOptions()}${renderPicks()}${renderRoundParticipants()}`
       : activeNav === "ranking"
         ? `${renderCompetitionJoinPanel()}${renderPoolSelector()}<div class="content-grid">${renderStandings()}<div>${renderRules(getSelectedRankingRound().scoringVersion)}</div></div>${renderCompare()}${renderPlayerProfile()}`
-        : activeNav === "wallet"
-          ? renderWallet()
-          : renderHistory();
+        : activeNav === "account" && !isAdmin
+          ? renderAccount()
+          : activeNav === "wallet"
+            ? isAdmin ? renderWallet() : `${renderAccountNavigation("wallet")}<div class="account-wallet-content">${renderWallet()}</div>`
+            : renderHistory();
   const navItems = [
     ...(!isAdmin ? [["picks", `<svg viewBox="0 0 24 24" focusable="false"><circle cx="12" cy="12" r="9"/><path d="m12 7 3 2v4l-3 2-3-2V9l3-2Z"/><path d="m9 9-4-1m4 7-3 4m9-4 3 4m0-11 4-1m-7 0V3m-3 16v2"/></svg>`, "Meus palpites"], ["boloes", `<svg viewBox="0 0 24 24" focusable="false"><path d="M4 5.5 12 2l8 3.5v13L12 22l-8-3.5v-13Z"/><path d="M4 5.5 12 9l8-3.5M12 9v13M8 3.8l8 3.5"/></svg>`, "Bolões"]] : []),
     ["ranking", `<svg viewBox="0 0 24 24" focusable="false"><path d="M8 21h8m-4-4v4m-5-17h10v5a5 5 0 0 1-10 0V4Z"/><path d="M7 6H4v2a4 4 0 0 0 4 4m9-6h3v2a4 4 0 0 1-4 4"/></svg>`, "Classificação"],
     ["history", `<svg viewBox="0 0 24 24" focusable="false"><path d="M3 12a9 9 0 1 0 2.64-6.36L3 8"/><path d="M3 4v4h4m5-1v5l3 2"/></svg>`, "Histórico"],
-    ["wallet", `<svg viewBox="0 0 24 24" focusable="false"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 9h18m-5 5h2"/></svg>`, "Carteira"],
+    ...(isAdmin ? [["wallet", `<svg viewBox="0 0 24 24" focusable="false"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 9h18m-5 5h2"/></svg>`, "Carteira"]] : [["account", `<svg viewBox="0 0 24 24" focusable="false"><circle cx="12" cy="8" r="4"/><path d="M4 21v-2a8 8 0 0 1 16 0v2"/></svg>`, "Minha conta"]]),
     ...(isAdmin ? [["admin", `<svg viewBox="0 0 24 24" focusable="false"><path d="M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8Z"/><path d="m19.4 15 .1.1 1.4 1.1-1.4 2.4-1.7-.7a8 8 0 0 1-1.6.9l-.3 1.8h-2.8l-.3-1.8a8 8 0 0 1-1.6-.9l-1.7.7-1.4-2.4 1.4-1.1a7 7 0 0 1 0-1.9l-1.4-1.1 1.4-2.4 1.7.7a8 8 0 0 1 1.6-.9l.3-1.8h2.8l.3 1.8a8 8 0 0 1 1.6.9l1.7-.7 1.4 2.4-1.4 1.1a7 7 0 0 1 0 1.8Z"/></svg>`, "Administração"]] : []),
   ];
+  const highlightedNav = !isAdmin && activeNav === "wallet" ? "account" : activeNav;
   const headerWalletBalance = Number(
     state.data?.walletBalanceCents ?? state.walletData?.balanceCents ?? 0,
   );
@@ -1937,7 +2007,7 @@ function renderApp() {
     <header class="app-header">
       <a class="brand" href="/">FUT<span>//</span>SCORES</a>
       <nav class="app-nav" aria-label="Navegação principal">
-        ${navItems.map(([tab, icon, label]) => `<button data-tab="${tab}" class="${activeNav === tab ? "active" : ""}" aria-label="${label}" title="${label}" ${activeNav === tab ? 'aria-current="page"' : ""}>
+        ${navItems.map(([tab, icon, label]) => `<button data-tab="${tab}" class="${highlightedNav === tab ? "active" : ""}" aria-label="${label}" title="${label}" ${highlightedNav === tab ? 'aria-current="page"' : ""}>
           <span class="nav-icon" aria-hidden="true">${icon}</span><span class="nav-label">${label}</span>
         </button>`).join("")}
       </nav>
@@ -1959,6 +2029,18 @@ function renderApp() {
   app.querySelectorAll("[data-tab]").forEach((button) => button.addEventListener("click", () => {
     selectTab(button.dataset.tab);
   }));
+  app.querySelectorAll("[data-account-section]").forEach(button => button.addEventListener("click", () => {
+    const section = button.dataset.accountSection;
+    if (section === "wallet") return void selectTab("wallet");
+    state.accountSection = section;
+    if (state.tab === "account" && state.accountData) renderApp();
+    else void selectTab("account");
+  }));
+  app.querySelectorAll("[data-account-pool-filter]").forEach(button => button.addEventListener("click", () => {
+    state.accountPoolFilter = button.dataset.accountPoolFilter;
+    renderApp();
+  }));
+  app.querySelector("[data-account-refresh]")?.addEventListener("click", () => void selectTab("account"));
   app.querySelectorAll("[data-history-round]").forEach((button) => button.addEventListener("click", () => {
     state.selectedHistory = Number(button.dataset.historyRound);
     renderApp();
@@ -2001,6 +2083,7 @@ function renderApp() {
   }));
   app.querySelectorAll("[data-logged-pool-detail]").forEach((button) => button.addEventListener("click", async () => {
     const [kind, id] = button.dataset.loggedPoolDetail.split(":");
+    state.loggedDetailReturnTab = state.tab;
     button.disabled = true;
     try {
       state.publicDetail = await api(`/api/public/boloes/${kind}/${encodeURIComponent(id)}`);
@@ -2161,12 +2244,15 @@ function renderApp() {
 
 async function selectTab(tab) {
   if (tab === "admin" && state.user.role !== "admin") return;
-  if (tab === "picks" && state.user.role === "admin") return;
+  if ((tab === "picks" || tab === "account") && state.user.role === "admin") return;
   if (tab !== "ranking") state.compareOpen = false;
   if (tab !== "ranking") state.playerProfileId = null;
   try {
     if (tab === "admin" && !state.adminData) state.adminData = await api("/api/admin");
     if (tab === "boloes") state.loggedCatalog = await api("/api/public/boloes");
+    if (tab === "account") {
+      state.accountData = await api("/api/account");
+    }
     if (tab === "wallet") {
       state.walletData = await api("/api/wallet");
       if (state.data) state.data.walletBalanceCents = Number(state.walletData.balanceCents || 0);
@@ -2353,10 +2439,13 @@ async function syncUserState() {
       state.data = latest;
       state.user = latest.user;
       state.teams = latest.teams;
+      if (state.walletData) state.walletData.balanceCents = Number(latest.walletBalanceCents || 0);
       state.pendingRender = true;
       updateFeeCard();
     }
-    if (state.pendingRender && !hasUnsubmittedPicks()) {
+    const editingAccount = ["account", "wallet"].includes(state.tab) &&
+      app.contains(document.activeElement) && document.activeElement?.matches("input, select, textarea");
+    if (state.pendingRender && !state.loggedDetail && !editingAccount && !hasUnsubmittedPicks()) {
       state.pendingRender = false;
       renderApp();
     }
@@ -2365,6 +2454,12 @@ async function syncUserState() {
       stopStateSync();
       state.user = null;
       state.data = null;
+      state.walletData = null;
+      state.accountData = null;
+      state.loggedDetail = false;
+      state.publicDetail = null;
+      state.accountSection = "overview";
+      state.accountPoolFilter = "active";
       renderAuth();
     } else if (!state.syncErrorShown) {
       state.syncErrorShown = true;
@@ -2865,6 +2960,12 @@ async function logout() {
     state.user = null;
     state.data = null;
     state.adminData = null;
+    state.walletData = null;
+    state.accountData = null;
+    state.accountSection = "overview";
+    state.accountPoolFilter = "active";
+    state.loggedDetail = false;
+    state.publicDetail = null;
     state.pixPayment = null;
     state.selectedPoolRoundId = null;
     state.pendingRender = false;

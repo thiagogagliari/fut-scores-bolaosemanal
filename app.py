@@ -2171,6 +2171,111 @@ def preferred_active_round(
     ).fetchone()
 
 
+def make_account_overview(db: Any, user_id: int) -> dict[str, object]:
+    """Private, read-only account dashboard; reuse official standings and payouts."""
+    pools = []
+    payouts = {
+        row["round_id"]: int(row["amount_cents"])
+        for row in db.execute(
+            "SELECT round_id, amount_cents FROM prize_payouts WHERE user_id = ?",
+            (user_id,),
+        )
+    }
+    weekly = db.execute(
+        """
+        SELECT r.*, p.paid AS user_paid, p.paid_at AS user_paid_at
+        FROM rounds r
+        LEFT JOIN payments p ON p.round_id = r.id AND p.user_id = ?
+        WHERE r.competition_id IS NULL AND (
+            p.paid = 1 OR EXISTS (
+                SELECT 1 FROM picks pk JOIN matches m ON m.id = pk.match_id
+                WHERE pk.user_id = ? AND m.round_id = r.id
+            ) OR EXISTS (
+                SELECT 1 FROM prize_payouts pr
+                WHERE pr.user_id = ? AND pr.round_id = r.id
+            )
+        )
+        ORDER BY r.id DESC
+        """,
+        (user_id, user_id, user_id),
+    ).fetchall()
+    for row in weekly:
+        deadline = round_payment_deadline(db, row["id"])
+        eligible = payment_is_eligible(
+            bool(row["user_paid"]), row["user_paid_at"], deadline
+        )
+        closed = row["status"] == "finished" or (deadline is not None and match_has_started(deadline))
+        standing = next(
+            (s for s in make_round_standings(db, row["id"]) if s["id"] == user_id),
+            None,
+        ) if eligible else None
+        pools.append({
+            "kind": "weekly", "id": row["id"], "name": row["name"],
+            "period": row["date_range"], "status": row["status"],
+            "logoDataUrl": row["logo_data_url"], "roundId": row["id"],
+            "participation": "paid" if eligible else (
+                "ineligible" if closed or row["user_paid"] else "pending"
+            ),
+            "rank": standing["rank"] if standing else None,
+            "points": standing["points"] if standing else 0,
+            "exact": standing["exact"] if standing else 0,
+            "outcomeCorrect": standing["outcomeCorrect"] if standing else 0,
+            "payoutCents": payouts.get(row["id"], 0),
+        })
+    competitions = db.execute(
+        """
+        SELECT c.*, cp.paid AS user_paid, cp.paid_at AS user_paid_at
+        FROM competitions c JOIN competition_participants cp
+          ON cp.competition_id = c.id
+        WHERE cp.user_id = ?
+        ORDER BY c.id DESC
+        """,
+        (user_id,),
+    ).fetchall()
+    for row in competitions:
+        eligible = user_id in eligible_competition_user_ids(db, row["id"])
+        rounds = db.execute(
+            """
+            SELECT id, status FROM rounds WHERE competition_id = ?
+            ORDER BY competition_round_number DESC, id DESC
+            """,
+            (row["id"],),
+        ).fetchall()
+        latest = next((r for r in rounds if r["status"] == "active"), None)
+        latest = latest or (rounds[0] if rounds else None)
+        standing = next(
+            (s for s in make_competition_standings(db, row) if s["id"] == user_id),
+            None,
+        ) if eligible else None
+        pools.append({
+            "kind": "competition", "id": row["id"], "name": row["name"],
+            "period": row["season"], "status": row["status"],
+            "logoDataUrl": row["logo_data_url"],
+            "roundId": latest["id"] if latest and eligible else None,
+            "participation": "paid" if eligible else (
+                "ineligible" if not competition_entry_open(db, row["id"]) or row["user_paid"] else "pending"
+            ),
+            "rank": standing["rank"] if standing else None,
+            "points": standing["points"] if standing else 0,
+            "exact": standing["exact"] if standing else 0,
+            "outcomeCorrect": standing["outcomeCorrect"] if standing else 0,
+            "payoutCents": sum(payouts.get(r["id"], 0) for r in rounds),
+        })
+    confirmed = [pool for pool in pools if pool["participation"] == "paid"]
+    return {
+        "pools": pools,
+        "summary": {
+            "active": sum(pool["status"] == "active" for pool in confirmed),
+            "finished": sum(pool["status"] == "finished" for pool in confirmed),
+            "titles": sum(pool["status"] == "finished" and pool["rank"] == 1 for pool in confirmed),
+            "points": sum(pool["points"] for pool in confirmed),
+            "exact": sum(pool["exact"] for pool in confirmed),
+            "outcomeCorrect": sum(pool["outcomeCorrect"] for pool in confirmed),
+            "payoutCents": sum(payouts.values()),
+        },
+    }
+
+
 def make_state(
     user_id: int,
     requested_round_id: int | None = None,
@@ -5452,6 +5557,12 @@ class FutScoresHandler(BaseHTTPRequestHandler):
                     for row in weekly_rounds
                 ],
             })
+            return
+        if path == "/api/account":
+            user = self._require_user()
+            if user:
+                with connect_db() as db:
+                    self._send(HTTPStatus.OK, make_account_overview(db, user["id"]))
             return
         if path == "/api/wallet":
             user = self._require_user()
