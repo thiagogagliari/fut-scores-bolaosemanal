@@ -575,6 +575,7 @@ async function submitAuth(event) {
     state.adminSection = "overview";
     state.register = false;
     state.selectedPoolRoundId = null;
+    state.manualCreditAttempt = null;
     state.rankingKind = null;
     clearRankingSelection();
     state.historyParticipation = "mine";
@@ -930,9 +931,9 @@ async function fetchLiveScoreEvent(eventId) {
 }
 
 async function syncLiveScoreEvents() {
-  if (!state.user || ["boloes", "history"].includes(state.tab) || state.loggedDetail || !state.data?.round?.matches || liveScoreSyncInProgress) return;
+  if (!state.user || state.tab !== "picks" || activePoolSection() !== "picks" || state.loggedDetail || state.data?.round?.status !== "active" || !state.data?.round?.matches || liveScoreSyncInProgress) return;
   if (document.visibilityState === "hidden") return;
-  const matches = state.data.round.matches.filter((match) => match.sofascoreId && match.started && !match.cancelled && !(["finished", "cancelled"].includes(state.liveScores?.[match.id]?.statusType)));
+  const matches = state.data.round.matches.filter((match) => match.sofascoreId && match.started && !match.cancelled && (match.homeResult == null || match.awayResult == null) && !(["finished", "cancelled"].includes(state.liveScores?.[match.id]?.statusType)));
   if (!matches.length) return;
   liveScoreSyncInProgress = true;
   try {
@@ -2044,7 +2045,7 @@ function renderWallet() {
   </section>
   ${state.user.role === "player" ? `<section class="panel wallet-deposit-panel"><div class="panel-heading"><div><h2>Adicionar saldo via Pix</h2><span class="subtle">Após a transferência, a administração confere e libera o crédito na sua carteira.</span></div></div>
     ${pix.pixKey || pix.qrImageData ? `<div class="wallet-pix-details">${pix.qrImageData ? `<img src="${escapeText(pix.qrImageData)}" alt="QR Code Pix para depósito">` : ""}<div>${pix.pixKey ? `<span>Chave Pix</span><strong>${escapeText(pix.pixKey)}</strong><button class="member-action" type="button" data-copy-pix="${escapeText(pix.pixKey)}">Copiar chave Pix</button>` : ""}<small>Confira o valor antes de confirmar a transferência.</small></div></div>
-      <form class="wallet-deposit-form" id="wallet-deposit-form"><label>Valor do depósito (R$)<input name="amount" type="number" min="1" max="1000000" step="0.01" required placeholder="Ex.: 25,00"></label><label>Comprovante / identificação da transferência<input name="paymentReference" maxlength="300" placeholder="ID da transação ou nome do pagador"></label><button class="save-button" type="submit">Já fiz o Pix · solicitar crédito</button></form>` : `<p class="empty-note">O administrador ainda não cadastrou a chave ou o QR Code Pix.</p>`}
+      <form class="wallet-deposit-form" id="wallet-deposit-form"><label>Valor do depósito (R$)<input name="amount" type="number" min="1" max="1000000" step="0.01" required placeholder="Ex.: 25,00"></label><label>Identificador da transferência Pix<input name="paymentReference" minlength="8" maxlength="100" required placeholder="Identificador único do comprovante"></label><button class="save-button" type="submit">Já fiz o Pix · solicitar crédito</button></form>` : `<p class="empty-note">O administrador ainda não cadastrou a chave ou o QR Code Pix.</p>`}
     ${pending.length ? `<p class="wallet-pending-note">Você tem ${pending.length} solicitação(ões) aguardando conferência.</p>` : ""}
   </section>` : ""}
   ${renderWithdrawalPanel(wallet)}
@@ -3044,6 +3045,9 @@ function renderApp() {
   app.querySelector("#wallet-deposit-form")?.addEventListener("submit", async (event) => {
     event.preventDefault();
     const values = Object.fromEntries(new FormData(event.currentTarget).entries());
+    const submit = event.currentTarget.querySelector('button[type="submit"]');
+    if (submit?.disabled) return;
+    if (submit) submit.disabled = true;
     try {
       await api("/api/wallet/deposits", { method: "POST", body: JSON.stringify(values) });
       state.walletData = await api("/api/wallet");
@@ -3051,6 +3055,7 @@ function renderApp() {
       renderApp();
       toast("Solicitação enviada. O saldo será liberado após a conferência do Pix.");
     } catch (error) { toast(error.message, true); }
+    finally { if (submit) submit.disabled = false; }
   });
   app.querySelector("#logout").addEventListener("click", logout);
   app.querySelectorAll(".match-card .score-input:not(:disabled)").forEach((input) => {
@@ -3139,13 +3144,13 @@ function renderApp() {
   });
   if (isAdmin && activeNav === "admin") bindAdminEvents();
   const readOnlyPoolSection = activeNav === "picks" && hasActivePoolNavigation() && activePoolSection() !== "picks";
-  // A agenda usa apenas os horários cadastrados, sem reiniciar consultas de placar.
-  const showingAgenda = activeNav === "account" && state.accountSection === "agenda";
-  if (["boloes", "history"].includes(activeNav) && liveScoreTimer !== null) {
+  // Consultar placares externos apenas enquanto os cartões de palpites estão visíveis.
+  const showingLivePicks = activeNav === "picks" && !readOnlyPoolSection && !showFinalReportOnly;
+  if (!showingLivePicks && liveScoreTimer !== null) {
     window.clearInterval(liveScoreTimer);
     liveScoreTimer = null;
   }
-  startMatchClockTimer(!["boloes", "history"].includes(activeNav) && !readOnlyPoolSection && !showingAgenda);
+  startMatchClockTimer(showingLivePicks);
 }
 
 async function selectTab(tab) {
@@ -3408,7 +3413,14 @@ async function syncUserState() {
 function startStateSync() {
   stopStateSync();
   state.syncErrorShown = false;
-  stateSyncTimer = window.setInterval(syncUserState, 8000);
+  let lastSync = 0;
+  stateSyncTimer = window.setInterval(() => {
+    const now = Date.now();
+    const interval = ["picks", "ranking", "wallet"].includes(state.tab) ? 8000 : 24000;
+    if (now - lastSync < interval) return;
+    lastSync = now;
+    void syncUserState();
+  }, 8000);
 }
 
 function stopStateSync() {
@@ -3470,11 +3482,17 @@ function bindAdminEvents() {
     const form = event.currentTarget;
     const values = Object.fromEntries(new FormData(form).entries());
     values.userId = Number(values.userId);
-    values.referenceKey = crypto.randomUUID();
     const submitButton = form.querySelector('button[type="submit"]');
+    if (submitButton?.disabled) return;
+    const fingerprint = JSON.stringify(values);
+    if (state.manualCreditAttempt?.fingerprint !== fingerprint) {
+      state.manualCreditAttempt = {fingerprint, key: crypto.randomUUID()};
+    }
+    values.referenceKey = state.manualCreditAttempt.key;
     if (submitButton) submitButton.disabled = true;
     try {
       await api("/api/admin/wallet-credit", { method: "POST", body: JSON.stringify(values) });
+      state.manualCreditAttempt = null;
       await refreshAdmin("Crédito adicionado à carteira.");
     } catch (error) { toast(error.message, true); if (submitButton) submitButton.disabled = false; }
   });
@@ -3482,12 +3500,16 @@ function bindAdminEvents() {
     button.addEventListener("click", async () => {
       const approve = button.hasAttribute("data-wallet-approve");
       const id = button.dataset.walletApprove || button.dataset.walletReject;
+      if (button.disabled) return;
+      const paymentReference = approve ? window.prompt("Confira o recebimento e o valor no seu extrato bancário. Informe o identificador único (E2E) do Pix recebido:") : null;
+      if (approve && (!paymentReference || !window.confirm("Você confirma que este Pix foi recebido e corresponde ao valor desta solicitação?"))) return;
+      button.disabled = true;
       try {
         await api(`/api/admin/wallet-deposits/${id}/${approve ? "approve" : "reject"}`, {
-          method: "POST", body: JSON.stringify({}),
+          method: "POST", body: JSON.stringify(approve ? {paymentReference, confirmedReceived:true} : {}),
         });
         await refreshAdmin(approve ? "Depósito aprovado e saldo creditado." : "Solicitação de depósito recusada.");
-      } catch (error) { toast(error.message, true); }
+      } catch (error) { toast(error.message, true); button.disabled = false; }
     });
   }
   const pixForm = app.querySelector("#admin-pix-form");
@@ -3942,6 +3964,7 @@ async function logout() {
     state.publicDetail = null;
     state.pixPayment = null;
     state.selectedPoolRoundId = null;
+    state.manualCreditAttempt = null;
     state.rankingKind = null;
     clearRankingSelection();
     state.pendingRender = false;

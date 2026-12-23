@@ -72,6 +72,22 @@ class AdminApiTests(unittest.TestCase):
                 (user_id, amount_cents, f"test-fixture:auto-credit:{user_id}"),
             )
 
+    def advance_fixture(self, round_id, match_ids=None, kickoff=None):
+        # Only test setup: simulate elapsed calendar time after predictions and payment.
+        kickoff = kickoff or datetime.now(timezone.utc) - timedelta(minutes=5)
+        with app.connect_db() as db:
+            round_row = db.execute("SELECT competition_id FROM rounds WHERE id=?", (round_id,)).fetchone()
+            if match_ids is None:
+                match_ids = [row["id"] for row in db.execute("SELECT id FROM matches WHERE round_id=?", (round_id,))]
+            for match_id in match_ids:
+                db.execute("UPDATE matches SET starts_at=? WHERE id=?", (kickoff.isoformat(), match_id))
+            paid_at=(kickoff-timedelta(days=2)).isoformat()
+            if round_row["competition_id"] is None:
+                db.execute("UPDATE payments SET paid_at=? WHERE round_id=? AND paid=1",(paid_at,round_id))
+            else:
+                db.execute("UPDATE competition_participants SET paid_at=? WHERE competition_id=? AND paid=1 AND (paid_at IS NULL OR julianday(paid_at)>=julianday(?))",(paid_at,round_row["competition_id"],kickoff.isoformat()))
+        return kickoff.isoformat()
+
     @classmethod
     def login(cls, email, password):
         request = Request(
@@ -359,7 +375,7 @@ class AdminApiTests(unittest.TestCase):
             round_id = db.execute(
                 """
                 INSERT INTO rounds(name, date_range, status, prize_cents, scoring_version)
-                VALUES (?, ?, 'finished', ?, ?) RETURNING id
+                VALUES (?, ?, 'active', ?, ?) RETURNING id
                 """,
                 ("Booster selecionado", "Teste", 500, app.CURRENT_SCORING_VERSION),
             ).fetchone()[0]
@@ -374,8 +390,8 @@ class AdminApiTests(unittest.TestCase):
                     first_kickoff.isoformat(),
                     "Palmeiras",
                     "Santos",
-                    2,
-                    1,
+                    None,
+                    None,
                 ),
             ).fetchone()[0]
             final_match_id = db.execute(
@@ -389,8 +405,8 @@ class AdminApiTests(unittest.TestCase):
                     final_kickoff.isoformat(),
                     "Flamengo",
                     "Ceará",
-                    1,
-                    0,
+                    None,
+                    None,
                 ),
             ).fetchone()[0]
             db.execute(
@@ -414,6 +430,11 @@ class AdminApiTests(unittest.TestCase):
                 "INSERT INTO round_boosters(round_id, user_id, match_id) VALUES (?, ?, ?)",
                 (round_id, user["id"], first_match_id),
             )
+            past=now-timedelta(days=1)
+            db.execute("UPDATE payments SET paid_at=? WHERE round_id=?",((past-timedelta(days=1)).isoformat(),round_id))
+            db.execute("UPDATE matches SET starts_at=?,home_result=2,away_result=1 WHERE id=?",(past.isoformat(),first_match_id))
+            db.execute("UPDATE matches SET starts_at=?,home_result=1,away_result=0 WHERE id=?",((past+timedelta(hours=2)).isoformat(),final_match_id))
+            db.execute("UPDATE rounds SET status='finished' WHERE id=?",(round_id,))
             round_row = db.execute(
                 "SELECT * FROM rounds WHERE id = ?", (round_id,)
             ).fetchone()
@@ -442,7 +463,7 @@ class AdminApiTests(unittest.TestCase):
             round_id = db.execute(
                 """
                 INSERT INTO rounds(name, date_range, status, prize_cents, scoring_version)
-                VALUES (?, ?, 'finished', ?, ?) RETURNING id
+                VALUES (?, ?, 'active', ?, ?) RETURNING id
                 """,
                 ("Bônus azarão com 2×", "Teste", 500, app.CURRENT_SCORING_VERSION),
             ).fetchone()[0]
@@ -452,7 +473,7 @@ class AdminApiTests(unittest.TestCase):
                                     home_result, away_result)
                 VALUES (?, ?, ?, ?, ?, ?) RETURNING id
                 """,
-                (round_id, kickoff.isoformat(), "Palmeiras", "Santos", 2, 1),
+                (round_id, kickoff.isoformat(), "Palmeiras", "Santos", None, None),
             ).fetchone()[0]
             try:
                 other_user_ids = []
@@ -499,6 +520,10 @@ class AdminApiTests(unittest.TestCase):
                     "VALUES (?, ?, ?)",
                     (round_id, subject["id"], match_id),
                 )
+                past=now-timedelta(days=1)
+                db.execute("UPDATE payments SET paid_at=? WHERE round_id=?",((past-timedelta(days=1)).isoformat(),round_id))
+                db.execute("UPDATE matches SET starts_at=?,home_result=2,away_result=1 WHERE id=?",(past.isoformat(),match_id))
+                db.execute("UPDATE rounds SET status='finished' WHERE id=?",(round_id,))
                 details = app.calculate_round_score_details(db, round_id)
                 subject_score = details[match_id][subject["id"]]
                 self.assertEqual(subject_score["points"], 22)
@@ -658,6 +683,24 @@ class AdminApiTests(unittest.TestCase):
                 (paid_between_kickoffs, round_id, player_id),
             )
 
+        status, _ = self.request_json(
+            "/api/picks",
+            "PUT",
+            {
+                "picks": [
+                    {"matchId": matches[0], "home": 2, "away": 1},
+                    {"matchId": matches[1], "home": 1, "away": 0},
+                ]
+            },
+            self.player_cookie,
+        )
+        self.assertEqual(status, 200)
+        first_kickoff = datetime.now(timezone.utc)-timedelta(hours=3)
+        second_kickoff = first_kickoff+timedelta(hours=1)
+        with app.connect_db() as db:
+            db.execute("UPDATE matches SET starts_at=? WHERE id=?",(first_kickoff.isoformat(),matches[0]))
+            db.execute("UPDATE matches SET starts_at=? WHERE id=?",(second_kickoff.isoformat(),matches[1]))
+            db.execute("UPDATE payments SET paid_at=? WHERE round_id=? AND user_id=?",((first_kickoff+timedelta(minutes=15)).isoformat(),round_id,player_id))
         for match_id, home, away, kickoff in (
             (matches[0], "Palmeiras", "Santos", first_kickoff),
             (matches[1], "Flamengo", "Ceará", second_kickoff),
@@ -676,18 +719,6 @@ class AdminApiTests(unittest.TestCase):
             )
             self.assertEqual(status, 200)
 
-        status, _ = self.request_json(
-            "/api/picks",
-            "PUT",
-            {
-                "picks": [
-                    {"matchId": matches[0], "home": 2, "away": 1},
-                    {"matchId": matches[1], "home": 1, "away": 0},
-                ]
-            },
-            self.player_cookie,
-        )
-        self.assertEqual(status, 200)
         _, before_cancel = self.request_json("/api/state", cookie=self.player_cookie)
         self.assertFalse(before_cancel["round"]["eligible"])
         self.assertEqual(before_cancel["round"]["paymentDeadline"], first_kickoff.isoformat())
@@ -1004,6 +1035,20 @@ class AdminApiTests(unittest.TestCase):
         )
         self.assertEqual(status, 200)
 
+        _, admin_state = self.request_json("/api/admin", cookie=self.admin_cookie)
+        member = next(
+            item for item in admin_state["members"]
+            if item["email"] == "torcedor@futscores.com"
+        )
+        status, _ = self.request_json(
+            f"/api/admin/payments/{round_id}/{member['id']}",
+            "PUT",
+            {"paid": True},
+            self.admin_cookie,
+        )
+        self.assertEqual(status, 200)
+
+        kickoff = self.advance_fixture(round_id)
         status, _ = self.request_json(
             f"/api/admin/matches/{match_id}",
             "PUT",
@@ -1014,19 +1059,6 @@ class AdminApiTests(unittest.TestCase):
                 "homeResult": 2,
                 "awayResult": 1,
             },
-            self.admin_cookie,
-        )
-        self.assertEqual(status, 200)
-
-        _, admin_state = self.request_json("/api/admin", cookie=self.admin_cookie)
-        member = next(
-            item for item in admin_state["members"]
-            if item["email"] == "torcedor@futscores.com"
-        )
-        status, _ = self.request_json(
-            f"/api/admin/payments/{round_id}/{member['id']}",
-            "PUT",
-            {"paid": True},
             self.admin_cookie,
         )
         self.assertEqual(status, 200)
@@ -1530,13 +1562,14 @@ class AdminApiTests(unittest.TestCase):
         self.assertEqual(status, 409)
         self.assertIn("prazo de pagamento", error["error"])
 
+        future_started_at = (datetime.now(timezone.utc)-timedelta(seconds=1)).isoformat()
         status, _ = self.request_json(
             f"/api/admin/matches/{future_match_id}",
             "PUT",
             {
                 "home": "Flamengo",
                 "away": "Botafogo",
-                "startsAt": (kickoff + timedelta(days=1)).isoformat(),
+                "startsAt": future_started_at,
                 "homeResult": 0,
                 "awayResult": 0,
             },
@@ -1760,6 +1793,7 @@ class AdminApiTests(unittest.TestCase):
                 )
                 self.assertEqual(status, 200)
 
+            kickoff = self.advance_fixture(created_round_id)
             result_by_match = {
                 match_ids[0]: (2, 1),
                 match_ids[1]: (2, 1),
@@ -2200,6 +2234,7 @@ class AdminApiTests(unittest.TestCase):
                 self.assertEqual(status, 409)
                 self.assertIn("inscrição", error["error"])
 
+                starts_at = self.advance_fixture(round_id, [match_id])
                 status, _ = self.request_json(
                     f"/api/admin/matches/{match_id}",
                     "PUT",
@@ -2439,6 +2474,17 @@ class AdminApiTests(unittest.TestCase):
             )
             self.assertEqual(status, 200)
 
+        player_id = self.request_json("/api/state", cookie=self.player_cookie)[1]["user"]["id"]
+        for user_id in (player_id, *(user_id for user_id, _ in registered)):
+            status, _ = self.request_json(
+                f"/api/admin/payments/{round_id}/{user_id}",
+                "PUT",
+                {"paid": True},
+                self.admin_cookie,
+            )
+            self.assertEqual(status, 200)
+
+        kickoff = self.advance_fixture(round_id)
         for match_id, home_result, away_result in (
             (matches[0], 2, 1),
             (matches[1], None, None),
@@ -2453,16 +2499,6 @@ class AdminApiTests(unittest.TestCase):
                     "homeResult": home_result,
                     "awayResult": away_result,
                 },
-                self.admin_cookie,
-            )
-            self.assertEqual(status, 200)
-
-        player_id = self.request_json("/api/state", cookie=self.player_cookie)[1]["user"]["id"]
-        for user_id in (player_id, *(user_id for user_id, _ in registered)):
-            status, _ = self.request_json(
-                f"/api/admin/payments/{round_id}/{user_id}",
-                "PUT",
-                {"paid": True},
                 self.admin_cookie,
             )
             self.assertEqual(status, 200)
@@ -2703,7 +2739,14 @@ class AdminApiTests(unittest.TestCase):
                 "DELETE",
                 cookie=self.admin_cookie,
             )
-            self.assertEqual(status, 200)
+            # Paid rounds must be preserved by the API. Only isolated fixture
+            # teardown may clear their records to test the empty-database state.
+            if status == 409:
+                with app.connect_db() as db:
+                    db.execute("DELETE FROM wallet_transactions WHERE reference_key LIKE ? OR reference_key LIKE ?",(f"entry:round:{round_item['id']}:%",f"prize:{round_item['id']}:%"))
+                    db.execute("DELETE FROM rounds WHERE id=?",(round_item["id"],))
+            else:
+                self.assertEqual(status, 200)
         _, empty_state = self.request_json("/api/state", cookie=self.player_cookie)
         self.assertIsNone(empty_state["round"]["id"])
         self.assertEqual(empty_state["round"]["matches"], [])
@@ -2786,7 +2829,7 @@ class AdminApiTests(unittest.TestCase):
                 {
                     "home": "Palmeiras",
                     "away": "Santos",
-                    "startsAt": (datetime.now(timezone.utc) + timedelta(days=5)).isoformat(),
+                    "startsAt": (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat(),
                     "homeResult": 2,
                     "awayResult": 1,
                     "tournamentId": tournament_id,
