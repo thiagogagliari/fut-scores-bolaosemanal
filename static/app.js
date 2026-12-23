@@ -678,6 +678,13 @@ function renderRoundHero() {
     </section>`;
 }
 
+// Uma única mensagem de saldo para a inscrição semanal ainda aberta.
+function getWeeklyWalletShortfall(round) {
+  if (state.user?.role !== "player" || !round?.id || round.competitionId ||
+      round.status !== "active" || round.paymentPaid || !round.paymentOpen || round.picksLocked) return 0;
+  return Math.max(0, Number(round.prizeCents || 0) - Number(state.data?.walletBalanceCents || 0));
+}
+
 function renderPaymentOptions() {
   if (state.user.role === "admin") return "";
   const round = state.data.round;
@@ -688,14 +695,28 @@ function renderPaymentOptions() {
   const balance = Number(state.data.walletBalanceCents || 0);
   const fee = Number(round.prizeCents || 0);
   const enoughBalance = balance >= fee;
+  if (!enoughBalance) {
+    const shortfall = getWeeklyWalletShortfall(round);
+    if (!shortfall) return "";
+    return `<section class="panel wallet-entry-panel wallet-entry-shortfall" aria-labelledby="wallet-entry-shortfall-title">
+      <div class="wallet-entry-shortfall-heading">
+        <span class="wallet-entry-shortfall-icon" aria-hidden="true">!</span>
+        <div><h2 id="wallet-entry-shortfall-title">Saldo insuficiente</h2><p>Adicione saldo para liberar os palpites desta rodada.</p></div>
+      </div>
+      <div class="wallet-entry-amounts">
+        <div><span>Inscrição</span><strong>${formatCurrency(fee)}</strong></div>
+        <div><span>Seu saldo</span><strong>${formatCurrency(balance)}</strong></div>
+        <div class="wallet-entry-amount-missing"><span>Falta</span><strong>${formatCurrency(shortfall)}</strong></div>
+      </div>
+      <button class="save-button wallet-entry-shortfall-action" type="button" data-tab="wallet">Adicionar saldo via Pix</button>
+    </section>`;
+  }
   return `<section class="panel pix-payment-panel wallet-entry-panel">
     <div class="panel-heading"><div><h2>Inscrição pela carteira</h2>
       <span class="subtle">Valor desta rodada: <strong>${formatCurrency(fee)}</strong></span></div></div>
     <p>Saldo disponível: <strong>${formatCurrency(balance)}</strong>.</p>
-    ${enoughBalance
-      ? `<p class="wallet-entry-available">Seu saldo é suficiente. Ao confirmar sua participação, a administração descontará automaticamente o valor da inscrição.</p>`
-      : `<p class="wallet-entry-insufficient">Saldo insuficiente. Para participar deste bolão, adicione ${formatCurrency(fee - balance)} à sua carteira antes de enviar os palpites.</p>`}
-    <button class="save-button" type="button" data-tab="wallet">${enoughBalance ? "Ver minha carteira" : "Adicionar saldo via Pix"}</button>
+    <p class="wallet-entry-available">Seu saldo é suficiente. Ao confirmar sua participação, a administração descontará automaticamente o valor da inscrição.</p>
+    <button class="save-button" type="button" data-tab="wallet">Ver minha carteira</button>
   </section>`;
 }
 
@@ -1212,9 +1233,7 @@ function renderFinishedRoundAnnouncement() {
 
 function renderPicks() {
   const round = state.data.round;
-  const weeklyWalletInsufficient = state.user.role !== "admin"
-    && !round.competitionId && !round.paymentPaid && Number(round.prizeCents || 0) > 0
-    && Number(state.data.walletBalanceCents || 0) < Number(round.prizeCents || 0);
+  const weeklyWalletInsufficient = getWeeklyWalletShortfall(round) > 0;
   const openMatches = round.matches.filter((match) =>
     round.status === "active" && !round.picksLocked && !match.started && !match.cancelled);
   const completed = openMatches.filter((match) => match.pick).length;
@@ -1230,10 +1249,9 @@ function renderPicks() {
         : "Não há jogos abertos para palpites";
   return `<div>
     ${round.picksLocked ? `<p class="round-picks-locked" role="status">O prazo de pagamento terminou no início do primeiro jogo válido. Você pode acompanhar a rodada e a classificação, mas não pode palpitar nesta rodada.</p>` : ""}
-    ${weeklyWalletInsufficient ? `<p class="round-picks-locked wallet-entry-insufficient" role="alert">Seu saldo é ${formatCurrency(state.data.walletBalanceCents || 0)} e a inscrição custa ${formatCurrency(round.prizeCents)}. Adicione saldo para liberar os palpites. <button class="save-button" type="button" data-tab="wallet">Adicionar saldo à carteira</button></p>` : ""}
     <div class="content-grid">
       <section class="panel">
-        <div class="panel-heading pick-panel-heading"><div><h2>Meus palpites</h2><span class="subtle">Cada jogo é salvo automaticamente quando os dois placares forem preenchidos.</span>
+        <div class="panel-heading pick-panel-heading"><div><h2>Meus palpites</h2><span class="subtle">${weeklyWalletInsufficient ? "Confira os jogos desta rodada." : "Cada jogo é salvo automaticamente quando os dois placares forem preenchidos."}</span>
           <div class="pick-progress">
             <progress class="pick-progress-bar" data-pick-progress-bar max="100" value="${progress}" aria-label="Progresso dos palpites">${progress}%</progress>
             <small data-pick-progress-label>${progressLabel}</small>
@@ -1899,7 +1917,11 @@ function getRoundActionAlerts(round) {
 }
 
 function renderRoundActionAlerts(round) {
-  return getRoundActionAlerts(round).map((alert) =>
+  const alerts = getRoundActionAlerts(round);
+  const visibleAlerts = getWeeklyWalletShortfall(round) > 0
+    ? alerts.filter(alert => !["pending-picks", "pending-boost"].includes(alert.type))
+    : alerts;
+  return visibleAlerts.map((alert) =>
     `<p class="round-alert"><span class="round-alert-mark" aria-hidden="true">!</span><span>${escapeText(alert.message)}</span></p>`
   ).join("");
 }

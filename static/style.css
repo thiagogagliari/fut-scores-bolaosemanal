@@ -1819,3 +1819,98 @@ a { color: inherit; text-decoration: none; }
   .account-tabs button[data-account-section="notices"] { gap: 3px; }
   .notice-badge { min-width: 17px; min-height: 17px; padding-inline: 4px; font-size: 9px; }
 }
+
+/* Inscrição semanal: aviso único de saldo insuficiente, sem duplicação. */
+.wallet-entry-shortfall {
+  display: grid;
+  grid-template-columns: minmax(0,1fr) auto;
+  align-items: center;
+  gap: 13px 18px;
+  min-width: 0;
+  margin: 16px 0 0;
+  padding: 18px;
+  border-color: #584b31;
+  background: linear-gradient(135deg, #182127, #0b1922 75%);
+  text-align: left;
+}
+.wallet-entry-shortfall-heading {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.wallet-entry-shortfall-heading > div { min-width: 0; }
+.wallet-entry-shortfall-icon {
+  display: grid;
+  place-items: center;
+  flex: 0 0 34px;
+  width: 34px;
+  height: 34px;
+  border: 1px solid #755b30;
+  border-radius: 50%;
+  background: #392d1b;
+  color: #ffd478;
+  font-size: 18px;
+  font-weight: 800;
+}
+.wallet-entry-shortfall-heading h2 {
+  margin: 0;
+  color: var(--text);
+  font-size: 17px;
+  line-height: 1.3;
+  font-style: normal;
+}
+.wallet-entry-shortfall-heading p {
+  margin: 4px 0 0;
+  color: #b6c4cf;
+  font-size: 12px;
+  line-height: 1.45;
+}
+.wallet-entry-amounts {
+  display: grid;
+  grid-template-columns: repeat(3,minmax(0,1fr));
+  gap: 8px;
+  min-width: 0;
+  grid-column: 1;
+}
+.wallet-entry-amounts > div {
+  display: grid;
+  align-content: start;
+  gap: 5px;
+  min-width: 0;
+  padding: 11px 12px;
+  border: 1px solid #2b3d47;
+  border-radius: 9px;
+  background: #0a1720;
+}
+.wallet-entry-amounts span { color: #aebdca; font-size: 11px; line-height: 1.4; }
+.wallet-entry-amounts strong {
+  color: #edf4f8;
+  font-size: 17px;
+  line-height: 1.3;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.wallet-entry-amounts > .wallet-entry-amount-missing { border-color: #685330; background: #272116; }
+.wallet-entry-amount-missing strong { color: #ffd478; }
+.wallet-entry-shortfall .wallet-entry-shortfall-action {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  min-height: 44px;
+  padding: 0 19px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+@media (max-width: 800px) {
+  .wallet-entry-shortfall { grid-template-columns: minmax(0,1fr); gap: 12px; padding: 14px; margin-top: 12px; }
+  .wallet-entry-shortfall .wallet-entry-shortfall-action { grid-column: 1; grid-row: auto; width: 100%; white-space: normal; }
+  .wallet-entry-amounts > div { padding: 9px 8px; }
+  .wallet-entry-amounts strong { font-size: 15px; }
+}
+@media (max-width: 360px) {
+  .wallet-entry-shortfall { padding: 12px; }
+  .wallet-entry-amounts { gap: 5px; }
+  .wallet-entry-amounts > div { padding: 8px 6px; }
+  .wallet-entry-amounts strong { font-size: 13px; }
+}
