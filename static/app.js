@@ -365,24 +365,37 @@ function renderPublicHome() {
       state.publicDetail = await api(`/api/public/boloes/${kind}/${encodeURIComponent(id)}`);
       state.loggedDetail = false;
       state.publicDetailTab = "matches";
-      const availableRounds = [...(state.publicDetail.rounds || [])].sort((a, b) =>
-        Number(a.number || 0) - Number(b.number || 0));
-      const detailMatches = state.publicDetail.matches || [];
-      // Abre na primeira rodada que ainda tenha jogos por disputar ou em andamento.
-      // Assim, antes do início do torneio a rodada 1 é selecionada; após seu
-      // encerramento, o filtro avança automaticamente para a próxima rodada.
-      const currentRound = availableRounds.find((round) => {
-        const roundMatches = detailMatches.filter((match) =>
-          String(match.roundNumber || 1) === String(round.number || 1));
-        return roundMatches.length > 0 && roundMatches.some((match) =>
-          !match.cancelled && !(match.homeResult !== null && match.homeResult !== undefined &&
-            match.awayResult !== null && match.awayResult !== undefined));
-      }) || availableRounds[availableRounds.length - 1];
-      state.publicDetailRound = state.publicDetail.kind === "competition" && currentRound
-        ? String(currentRound.number || 1) : "1";
+      state.publicDetailRound = getInitialPublicDetailRound(state.publicDetail);
       renderPublicDetail();
     } catch (error) { toast(error.message, true); }
   }));
+}
+
+// A consulta de jogos (com ou sem login) começa pela próxima rodada pendente,
+// e não pela última rodada cadastrada. O filtro manual continua independente.
+function getInitialPublicDetailRound(detail) {
+  if (detail?.kind !== "competition") return "1";
+  const rounds = [...(detail.rounds || [])].sort((a, b) =>
+    Number(a.number || 1) - Number(b.number || 1));
+  const lastRound = rounds[rounds.length - 1];
+  if (detail.status === "finished") return String(lastRound?.number || 1);
+
+  const matchesByRound = new Map();
+  for (const match of detail.matches || []) {
+    const number = String(match.roundNumber || 1);
+    if (!matchesByRound.has(number)) matchesByRound.set(number, []);
+    matchesByRound.get(number).push(match);
+  }
+  const openRounds = rounds.filter(round => round.status !== "finished");
+  const matchesInRound = round => matchesByRound.get(String(round.number || 1)) || [];
+  const nextRound = openRounds.find(round => matchesInRound(round).some(match =>
+    match.roundStatus !== "finished" && !match.cancelled &&
+    (match.homeResult == null || match.awayResult == null)
+  ));
+  // Sem jogos pendentes cadastrados, mostrar a primeira rodada aberta sem jogos.
+  // Se todo o calendário estiver concluído, mostrar a última rodada.
+  const selected = nextRound || openRounds.find(round => matchesInRound(round).length === 0) || lastRound;
+  return String(selected?.number || 1);
 }
 
 function renderPublicDetail() {
@@ -2324,9 +2337,7 @@ function renderApp() {
       state.publicDetail = await api(`/api/public/boloes/${kind}/${encodeURIComponent(id)}`);
       state.loggedDetail = true;
       state.publicDetailTab = "matches";
-      const rounds = [...(state.publicDetail.rounds || [])].sort((a, b) => Number(a.number || 0) - Number(b.number || 0));
-      const latestRound = rounds[rounds.length - 1];
-      state.publicDetailRound = state.publicDetail.kind === "competition" && latestRound ? String(latestRound.number || 1) : "1";
+      state.publicDetailRound = getInitialPublicDetailRound(state.publicDetail);
       renderPublicDetail();
     } catch (error) {
       button.disabled = false;
