@@ -2970,6 +2970,8 @@ def make_state(
                     "status": old_round["status"],
                     "scoringVersion": old_round["scoring_version"],
                     "competitionId": old_round["competition_id"],
+                    "competitionName": old_competition["name"] if old_competition else None,
+                    "competitionSeason": old_competition["season"] if old_competition else None,
                     "competitionRoundNumber": old_round["competition_round_number"],
                     "finalMatchId": old_final_match_id,
                     "prizePoolCents": (

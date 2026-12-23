@@ -1,6 +1,6 @@
 const app = document.querySelector("#app");
 const toastRegion = document.querySelector("#toast-region");
-const state = { user: null, data: null, walletData: null, accountData: null, accountSection: "overview", agendaFilter: "all", accountPoolFilter: "active", loggedDetailReturnTab: "boloes", liveScores: {}, adminData: null, pixPayment: null, teams: [], tab: "picks", poolSection: "picks", selectedMember: null, playerProfileId: null, selectedStandingRound: null, selectedPoolRoundId: null, compareOpen: false, selectedHistory: null, historyQuery: "", selectedAdminRound: null, selectedAdminCompetition: "all", adminSection: "overview", adminLists: { members: { query: "", page: 1 }, registeredMembers: { query: "", page: 1 }, teams: { query: "", page: 1 }, tournaments: { query: "", page: 1 } }, register: false, publicCatalog: null, loggedCatalog: null, publicFilter: "active", poolSearch: "", publicDetail: null, publicDetailTab: "matches", loggedDetail: false, authVisible: false };
+const state = { user: null, data: null, walletData: null, accountData: null, accountSection: "overview", agendaFilter: "all", accountPoolFilter: "active", loggedDetailReturnTab: "boloes", liveScores: {}, adminData: null, pixPayment: null, teams: [], tab: "picks", poolSection: "picks", selectedMember: null, playerProfileId: null, selectedStandingRound: null, selectedPoolRoundId: null, compareOpen: false, selectedHistory: null, historyQuery: "", historyParticipation: "mine", historyPoolFilter: "all", historyPage: 1, selectedAdminRound: null, selectedAdminCompetition: "all", adminSection: "overview", adminLists: { members: { query: "", page: 1 }, registeredMembers: { query: "", page: 1 }, teams: { query: "", page: 1 }, tournaments: { query: "", page: 1 } }, register: false, publicCatalog: null, loggedCatalog: null, publicFilter: "active", poolSearch: "", publicDetail: null, publicDetailTab: "matches", loggedDetail: false, authVisible: false };
 let stateSyncTimer = null;
 let stateSyncInProgress = false;
 let matchClockTimer = null;
@@ -567,6 +567,11 @@ async function submitAuth(event) {
     state.adminSection = "overview";
     state.register = false;
     state.selectedPoolRoundId = null;
+    state.historyParticipation = "mine";
+    state.historyPoolFilter = "all";
+    state.historyPage = 1;
+    state.selectedHistory = null;
+    state.historyQuery = "";
     state.data = await fetchUserState();
     shownWalletActivityIds.clear();
     observeWalletActivity(state.data.walletActivity || [], true);
@@ -916,7 +921,7 @@ async function fetchLiveScoreEvent(eventId) {
 }
 
 async function syncLiveScoreEvents() {
-  if (!state.user || state.tab === "boloes" || state.loggedDetail || !state.data?.round?.matches || liveScoreSyncInProgress) return;
+  if (!state.user || ["boloes", "history"].includes(state.tab) || state.loggedDetail || !state.data?.round?.matches || liveScoreSyncInProgress) return;
   if (document.visibilityState === "hidden") return;
   const matches = state.data.round.matches.filter((match) => match.sofascoreId && match.started && !match.cancelled && !(["finished", "cancelled"].includes(state.liveScores?.[match.id]?.statusType)));
   if (!matches.length) return;
@@ -1868,28 +1873,140 @@ function renderWallet() {
   </section>`;
 }
 
+const HISTORY_PAGE_SIZE = 5;
+
+function historyEligible(round) {
+  // Older cached responses may not carry the explicit eligibility flag.
+  return round.eligible === true || (round.eligible == null && round.rank != null);
+}
+
+function historyPoolLabel(round) {
+  if (round.competitionId == null) return "Bolão semanal";
+  return [round.competitionName || "Campeonato", round.competitionSeason].filter(Boolean).join(" · ");
+}
+
+function historyPoolOptions(history) {
+  const seasons = new Map();
+  for (const round of history) {
+    if (round.competitionId != null) seasons.set(`competition:${round.competitionId}`, historyPoolLabel(round));
+  }
+  return [["all", "Todos os bolões"], ["weekly", "Bolões semanais"], ...[...seasons.entries()].sort((a, b) => a[1].localeCompare(b[1], "pt-BR"))];
+}
+
+function historySearchText(value) {
+  return String(value || "").trim().toLocaleLowerCase("pt-BR").normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+}
+
+function historyCompletedMatch(match) {
+  return !match.cancelled && match.homeResult != null && match.awayResult != null;
+}
+
+function historyOwnPick(match) {
+  return Array.isArray(match.pick) && match.pick.length === 2 && match.pick.every(value => Number.isInteger(value));
+}
+
+function historyMatchOutcome(match) {
+  return Math.sign(match.pick[0] - match.pick[1]) === Math.sign(match.homeResult - match.awayResult);
+}
+
+function historyPerformance(rounds, userId) {
+  const eligible = rounds.filter(historyEligible);
+  const stats = {rounds: eligible.length, points: 0, rank: null, completedGames: 0, picks: 0, exact: 0, outcomes: 0, payoutCents: 0};
+  for (const round of eligible) {
+    stats.points += Number(round.points || 0);
+    if (round.rank != null && (stats.rank == null || round.rank < stats.rank)) stats.rank = round.rank;
+    stats.payoutCents += (round.payouts || []).filter(p => Number(p.userId) === Number(userId)).reduce((sum, p) => sum + Number(p.amountCents || 0), 0);
+    for (const match of round.matches || []) {
+      if (!historyCompletedMatch(match)) continue;
+      stats.completedGames++;
+      if (!historyOwnPick(match)) continue;
+      stats.picks++;
+      if (match.pick[0] === match.homeResult && match.pick[1] === match.awayResult) stats.exact++;
+      if (historyMatchOutcome(match)) stats.outcomes++;
+    }
+  }
+  return stats;
+}
+
+function renderHistoryPerformance(rounds) {
+  const stats = historyPerformance(rounds, state.user.id);
+  const percent = n => stats.picks ? Math.round(n / stats.picks * 100) + "%" : "—";
+  const metrics = [
+    ["Rodadas disputadas", stats.rounds, ""],
+    ["Seus pontos", stats.points, ""],
+    ["Melhor posição por rodada", stats.rank == null ? "—" : "#" + stats.rank, ""],
+    ["Acerto de resultado", percent(stats.outcomes), `${stats.outcomes} de ${stats.picks} palpites`],
+    ["Placares exatos", percent(stats.exact), `${stats.exact} de ${stats.picks} palpites`],
+    ["Seus prêmios pagos", formatCurrency(stats.payoutCents), ""],
+  ];
+  return `<section class="history-performance" aria-label="Seu desempenho nas rodadas filtradas">
+    <div class="account-section-title"><h2>Seu desempenho</h2><span class="subtle">Rodadas filtradas</span></div>
+    <div class="history-stats player-history-stats">${metrics.map(([label, value, detail]) => `<article class="stat-card"><span>${label}</span><strong>${value}</strong>${detail ? `<small>${detail}</small>` : ""}</article>`).join("")}</div>
+    <p class="subtle history-performance-note">${stats.picks} de ${stats.completedGames} jogos concluídos com palpite. Os percentuais consideram somente seus palpites elegíveis com resultado oficial; jogos anulados ficam fora.</p>
+  </section>`;
+}
+
+function renderHistoryGame(match, round) {
+  const hasResult = historyCompletedMatch(match);
+  const hasPick = historyOwnPick(match);
+  const eligible = historyEligible(round);
+  let label = "Aguardando resultado", tone = "neutral";
+  if (match.cancelled) { label = "Anulado"; tone = "neutral"; }
+  else if (!eligible) { label = "Sem participação elegível"; }
+  else if (!hasPick) { label = "Sem palpite"; }
+  else if (hasResult && match.pick[0] === match.homeResult && match.pick[1] === match.awayResult) { label = "Placar exato"; tone = "hit"; }
+  else if (hasResult && historyMatchOutcome(match)) { label = "Resultado correto"; tone = "hit"; }
+  else if (hasResult && Number(match.pickPoints) > 0) { label = "Acerto parcial"; tone = "partial"; }
+  else if (hasResult) { label = "Sem acerto"; tone = "miss"; }
+  return `<article class="history-game-card ${tone}">
+    <div class="history-game-meta"><span>${escapeText(match.tournament || "Partida")}</span><span class="history-game-status">${label}</span></div>
+    <div class="history-game-score">
+      <div class="history-game-team">${teamCrest(match.home, "history-game-crest")}<strong>${escapeText(match.home)}</strong></div>
+      <strong class="history-game-final">${match.cancelled ? "Anulado" : hasResult ? `${match.homeResult} × ${match.awayResult}` : "—"}</strong>
+      <div class="history-game-team">${teamCrest(match.away, "history-game-crest")}<strong>${escapeText(match.away)}</strong></div>
+    </div>
+    <div class="history-game-own"><span>Seu palpite <strong>${hasPick && eligible ? `${match.pick[0]} × ${match.pick[1]}` : "—"}</strong></span><span>${match.cancelled ? "0 pontos" : eligible && hasPick && match.pickPoints != null ? `${match.pickPoints} ponto(s)` : "—"}${hasPick && eligible && !match.cancelled && match.pickBoosted ? " · bônus 2×" : ""}</span></div>
+    ${eligible && hasPick && !match.cancelled ? renderPointBreakdown(match.pickBreakdown) : ""}
+  </article>`;
+}
+
 function renderHistory() {
-  const history = state.data.history;
-  const query = state.historyQuery.trim().toLocaleLowerCase("pt-BR").normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "");
-  const matchesQuery = history.filter((round) =>
-    `${round.name} ${round.dateRange}`.toLocaleLowerCase("pt-BR").normalize("NFD")
-      .replace(/[\u0300-\u036f]/g, "").includes(query)
-  );
-  const visibleHistory = query ? matchesQuery : history.slice(0, 5);
-  const active = visibleHistory.find((round) => round.id === state.selectedHistory)
-    || visibleHistory[0];
-  const historyListHint = query
-    ? `${visibleHistory.length} resultado(s) encontrado(s)`
-    : `Exibindo as ${visibleHistory.length} rodada(s) mais recente(s) de ${history.length}. Pesquise para localizar outras.`;
-  return `<div class="history-stats">
+  const history = state.data.history || [];
+  const isPlayer = state.user.role === "player";
+  const query = historySearchText(state.historyQuery);
+  const options = historyPoolOptions(history);
+  const poolFilter = options.some(([key]) => key === state.historyPoolFilter) ? state.historyPoolFilter : "all";
+  if (isPlayer) state.historyPoolFilter = poolFilter;
+  const matchesQuery = history.filter(round => {
+    const text = historySearchText(`${round.name} ${round.dateRange} ${isPlayer ? historyPoolLabel(round) : ""}`);
+    const matchesText = isPlayer ? query.split(/\s+/).every(term => text.includes(term)) : text.includes(query);
+    if (!matchesText) return false;
+    if (!isPlayer) return true;
+    const poolMatch = poolFilter === "all" || (poolFilter === "weekly" && round.competitionId == null) || poolFilter === `competition:${round.competitionId}`;
+    return poolMatch && (state.historyParticipation === "all" || historyEligible(round));
+  });
+  const pageCount = Math.max(1, Math.ceil(matchesQuery.length / HISTORY_PAGE_SIZE));
+  const page = Math.min(Math.max(1, state.historyPage || 1), pageCount);
+  if (isPlayer) state.historyPage = page;
+  const visibleHistory = isPlayer ? matchesQuery.slice((page - 1) * HISTORY_PAGE_SIZE, page * HISTORY_PAGE_SIZE) : query ? matchesQuery : history.slice(0, 5);
+  const active = visibleHistory.find(round => round.id === state.selectedHistory) || visibleHistory[0];
+  const historyListHint = isPlayer
+    ? matchesQuery.length ? `${(page - 1) * HISTORY_PAGE_SIZE + 1}–${Math.min(page * HISTORY_PAGE_SIZE, matchesQuery.length)} de ${matchesQuery.length} rodada(s)` : "Nenhuma rodada encontrada"
+    : query ? `${visibleHistory.length} resultado(s) encontrado(s)` : `Exibindo as ${visibleHistory.length} rodada(s) mais recente(s) de ${history.length}. Pesquise para localizar outras.`;
+  const filters = isPlayer ? `<section class="panel history-filters" aria-label="Filtros do histórico">
+    <div><h1>Histórico</h1><p class="subtle">Consulte resultados e suas participações nas rodadas encerradas.</p></div>
+    <div class="history-filter-controls"><div class="logged-pool-filters history-participation-filters" role="group" aria-label="Participações">${[["mine", "Minhas participações"], ["all", "Todas as rodadas"]].map(([key,label]) => `<button type="button" data-history-participation="${key}" class="${state.historyParticipation === key ? "active" : ""}" aria-pressed="${state.historyParticipation === key}">${label}</button>`).join("")}</div>
+      <label class="history-pool-filter">Bolão / temporada<select data-history-pool-filter>${options.map(([key,label]) => `<option value="${escapeText(key)}" ${key === poolFilter ? "selected" : ""}>${escapeText(label)}</option>`).join("")}</select></label></div>
+    </section>` : "";
+  const statistics = isPlayer ? renderHistoryPerformance(matchesQuery) : `<div class="history-stats">
     <div class="stat-card"><span>Rodadas</span><strong>${state.data.summary.rounds}</strong></div>
     <div class="stat-card"><span>Vitórias</span><strong>${state.data.summary.wins}</strong></div>
     <div class="stat-card"><span>Pontos somados no histórico</span><strong>${state.data.summary.points}</strong></div>
     <div class="stat-card"><span>Melhor posição por rodada</span><strong>#${state.data.summary.rank || "—"}</strong></div>
     <div class="stat-card"><span>Prêmios pagos no bolão</span><strong>${formatCurrency(state.data.summary.totalPayoutCents || 0)}</strong></div>
-  </div>
-  <section class="panel history-table"><div class="panel-heading history-heading"><h2>Histórico do bolão</h2>
+  </div>`;
+  const pagination = isPlayer && pageCount > 1 ? `<nav class="history-pagination" aria-label="Páginas do histórico"><button class="member-action" type="button" data-history-page="${page - 1}" ${page === 1 ? "disabled" : ""}>Anterior</button><span>Página ${page} de ${pageCount}</span><button class="member-action" type="button" data-history-page="${page + 1}" ${page === pageCount ? "disabled" : ""}>Próxima</button></nav>` : "";
+  return `${filters}${statistics}<section class="panel history-table"><div class="panel-heading history-heading"><h2>Histórico do bolão</h2>
     <form class="history-search" data-history-search role="search">
       <label class="visually-hidden" for="history-search-input">Pesquisar rodada pelo nome ou período</label>
       <input id="history-search-input" name="query" type="search" value="${escapeText(state.historyQuery)}" placeholder="Pesquisar rodadas">
@@ -1898,9 +2015,9 @@ function renderHistory() {
     </form>
     <span class="history-list-hint">${historyListHint}</span></div>
     ${visibleHistory.length ? `<div class="history-row history-header"><strong>Rodada</strong><strong>Seus pontos</strong><strong>Posição</strong><strong>Placar exato</strong><strong>Prêmios pagos</strong></div>${visibleHistory.map((round) => `<button class="history-row history-select${active?.id === round.id ? " selected" : ""}" type="button" data-history-round="${round.id}" aria-pressed="${active?.id === round.id}">
-      <span class="history-round-name"><strong>${escapeText(round.name)}</strong><small>${escapeText(round.dateRange)} · prêmio total ${formatCurrency(round.prizePoolCents || 0)}</small></span><span><span class="history-mobile-label">Seus pontos</span>${round.points} pts</span><span><span class="history-mobile-label">Posição</span>#${round.rank || "—"}</span><span class="exact-count"><span class="history-mobile-label">Placar exato</span>${round.exact} exato(s)</span><span class="history-payout"><span class="history-mobile-label">Prêmios pagos</span>${formatCurrency(round.paidOutCents || 0)}${round.payouts?.length ? `<small>${round.payouts.map((payout) => `${escapeText(payout.name)} · ${formatCurrency(payout.amountCents)}`).join("<br>")}</small>` : ""}</span>
-    </button>`).join("")}` : `<p class="empty-note">${query ? "Nenhuma rodada encontrada para esta pesquisa." : "Suas rodadas encerradas vão aparecer aqui."}</p>`}</section>
-  ${active ? `<section class="panel history-detail"><div class="panel-heading"><div><h2>Detalhe completo</h2><span class="subtle">${escapeText(active.name)} · ${escapeText(active.dateRange)} · prêmio total ${formatCurrency(active.prizePoolCents || 0)}</span></div><span class="history-round-payout">Pago aos campeões: <strong>${formatCurrency(active.paidOutCents || 0)}</strong></span></div>
+      <span class="history-round-name"><strong>${escapeText(round.name)}</strong>${isPlayer ? `<small class="history-pool-identity">${escapeText(historyPoolLabel(round))}${!historyEligible(round) ? " · Sem participação elegível" : ""}</small>` : ""}<small>${escapeText(round.dateRange)} · ${isPlayer && round.competitionId != null ? "Premiação da temporada" : `prêmio total ${formatCurrency(round.prizePoolCents || 0)}`}</small></span><span><span class="history-mobile-label">Seus pontos</span>${round.points} pts</span><span><span class="history-mobile-label">Posição</span>#${round.rank || "—"}</span><span class="exact-count"><span class="history-mobile-label">Placar exato</span>${round.exact} exato(s)</span><span class="history-payout"><span class="history-mobile-label">Prêmios pagos</span>${formatCurrency(round.paidOutCents || 0)}${round.payouts?.length ? `<small>${round.payouts.map((payout) => `${escapeText(payout.name)} · ${formatCurrency(payout.amountCents)}`).join("<br>")}</small>` : ""}</span>
+    </button>`).join("")}` : `<p class="empty-note">${isPlayer ? "Nenhuma rodada encerrada atende aos filtros. Altere a participação, o bolão ou a pesquisa." : query ? "Nenhuma rodada encontrada para esta pesquisa." : "Suas rodadas encerradas vão aparecer aqui."}</p>`}${pagination}</section>
+  ${active ? `<section class="panel history-detail"><div class="panel-heading"><div><h2>Detalhe completo</h2><span class="subtle">${escapeText(active.name)} · ${isPlayer ? escapeText(historyPoolLabel(active)) + " · " : ""}${escapeText(active.dateRange)} · ${isPlayer && active.competitionId != null ? "Premiação da temporada" : `prêmio total ${formatCurrency(active.prizePoolCents || 0)}`}</span></div><span class="history-round-payout">Pago aos campeões: <strong>${formatCurrency(active.paidOutCents || 0)}</strong></span></div>
     <section class="history-round-standings"><h3>Classificação desta rodada</h3>
       ${active.standings.length ? active.standings.map((member) => `<div class="standing-row">
         ${renderStandingRank(member.rank)}${teamCrest(member.team, "standing-crest")}
@@ -1908,7 +2025,7 @@ function renderHistory() {
         <span class="standing-points">${member.points}</span>
       </div>`).join("") : `<p class="empty-note">Nenhum participante elegível nesta rodada.</p>`}
     </section>
-    <div class="history-detail-list">${active.matches.map((match) => `<div class="history-match${match.cancelled ? " match-cancelled" : ""}"><span>${escapeText(match.home)} × ${escapeText(match.away)}${match.pick ? `<small>Seu palpite: ${match.pick[0]} – ${match.pick[1]}</small>` : ""}</span><div><strong>${match.cancelled ? "Anulado · 0 pontos" : `${match.homeResult} – ${match.awayResult}`}</strong>${match.pickPoints !== null ? `<small>${match.pickPoints} ponto(s)${match.pickBoosted ? " · bônus 2×" : ""}</small>${renderPointBreakdown(match.pickBreakdown)}` : ""}</div></div>`).join("")}</div></section>` : ""}`;
+    <div class="history-detail-list">${active.matches.map((match) => isPlayer ? renderHistoryGame(match, active) : `<div class="history-match${match.cancelled ? " match-cancelled" : ""}"><span>${escapeText(match.home)} × ${escapeText(match.away)}${match.pick ? `<small>Seu palpite: ${match.pick[0]} – ${match.pick[1]}</small>` : ""}</span><div><strong>${match.cancelled ? "Anulado · 0 pontos" : `${match.homeResult} – ${match.awayResult}`}</strong>${match.pickPoints !== null ? `<small>${match.pickPoints} ponto(s)${match.pickBoosted ? " · bônus 2×" : ""}</small>${renderPointBreakdown(match.pickBreakdown)}` : ""}</div></div>`).join("")}</div></section>` : ""}`;
 }
 
 function paginateAdminList(type, entries) {
@@ -2575,6 +2692,30 @@ function renderApp() {
     try { await syncUserState(); }
     finally { button.disabled = false; }
   });
+  app.querySelectorAll("[data-history-participation]").forEach(button => button.addEventListener("click", () => {
+    const value = button.dataset.historyParticipation;
+    if (!["mine", "all"].includes(value)) return;
+    state.historyParticipation = value;
+    state.historyPage = 1;
+    state.selectedHistory = null;
+    renderApp();
+    app.querySelector(`[data-history-participation="${value}"]`)?.focus({ preventScroll: true });
+  }));
+  app.querySelector("[data-history-pool-filter]")?.addEventListener("change", event => {
+    state.historyPoolFilter = event.currentTarget.value;
+    state.historyPage = 1;
+    state.selectedHistory = null;
+    renderApp();
+    app.querySelector("[data-history-pool-filter]")?.focus({ preventScroll: true });
+  });
+  app.querySelectorAll("[data-history-page]").forEach(button => button.addEventListener("click", () => {
+    const page = Number(button.dataset.historyPage);
+    if (!Number.isSafeInteger(page) || page < 1) return;
+    state.historyPage = page;
+    state.selectedHistory = null;
+    renderApp();
+    app.querySelector("[data-history-round]")?.focus({ preventScroll: true });
+  }));
   app.querySelectorAll("[data-history-round]").forEach((button) => button.addEventListener("click", () => {
     state.selectedHistory = Number(button.dataset.historyRound);
     renderApp();
@@ -2582,11 +2723,13 @@ function renderApp() {
   app.querySelector("[data-history-search]")?.addEventListener("submit", (event) => {
     event.preventDefault();
     state.historyQuery = String(new FormData(event.currentTarget).get("query") || "");
+    state.historyPage = 1;
     state.selectedHistory = null;
     renderApp();
   });
   app.querySelector("[data-clear-history-search]")?.addEventListener("click", () => {
     state.historyQuery = "";
+    state.historyPage = 1;
     state.selectedHistory = null;
     renderApp();
   });
@@ -2806,11 +2949,11 @@ function renderApp() {
   const readOnlyPoolSection = activeNav === "picks" && hasActivePoolNavigation() && activePoolSection() !== "picks";
   // A agenda usa apenas os horários cadastrados, sem reiniciar consultas de placar.
   const showingAgenda = activeNav === "account" && state.accountSection === "agenda";
-  if (activeNav === "boloes" && liveScoreTimer !== null) {
+  if (["boloes", "history"].includes(activeNav) && liveScoreTimer !== null) {
     window.clearInterval(liveScoreTimer);
     liveScoreTimer = null;
   }
-  startMatchClockTimer(activeNav !== "boloes" && !readOnlyPoolSection && !showingAgenda);
+  startMatchClockTimer(!["boloes", "history"].includes(activeNav) && !readOnlyPoolSection && !showingAgenda);
 }
 
 async function selectTab(tab) {

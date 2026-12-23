@@ -1978,3 +1978,58 @@ a { color: inherit; text-decoration: none; }
   .agenda-match-heading time { font-size: 14px; }
   .agenda-match-actions .member-action { flex: 1 1 100%; }
 }
+
+/* Etapa 10 — histórico de desempenho do participante. */
+.history-filters { display: grid; gap: 16px; padding: 20px; }
+.history-filters h1 { margin: 0 0 5px; font-size: clamp(23px, 3vw, 30px); }
+.history-filters p { margin: 0; line-height: 1.55; }
+.history-filter-controls { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); align-items: end; gap: 12px; }
+.history-participation-filters { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); min-width: 0; }
+.history-participation-filters button { min-height: 40px; padding: 8px; line-height: 1.3; white-space: normal; }
+.history-pool-filter { display: grid; min-width: 0; gap: 6px; color: #aebdca; font-size: 11px; }
+.history-pool-filter select { width: 100%; min-width: 0; min-height: 44px; padding: 0 10px; border: 1px solid #2a4051; border-radius: 9px; background: #08141e; color: var(--text); font-size: 12px; }
+.history-performance { margin: 24px 0 20px; }
+.history-performance .account-section-title h2 { font-size: 18px; }
+.player-history-stats { grid-template-columns: repeat(3,minmax(0,1fr)); gap: 10px; margin: 12px 0 8px; }
+.player-history-stats .stat-card { display: flex; min-width: 0; flex-direction: column; align-items: flex-start; justify-content: flex-start; gap: 7px; padding: 16px; border-color: #1e3c4b; background: linear-gradient(145deg,#0d202b,#0a1721); }
+.player-history-stats .stat-card span { color: #b2c1cf; font-size: 11px; line-height: 1.35; text-transform: none; }
+.player-history-stats .stat-card strong { margin: 0; color: #7ce9a8; font-size: clamp(19px,3vw,28px); line-height: 1.2; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.player-history-stats .stat-card small { color: #a0b1c1; font-size: 10px; line-height: 1.4; }
+.history-performance-note { margin: 8px 2px 0; color: #a4b5c3; font-size: 11px; line-height: 1.6; }
+.history-round-name .history-pool-identity { color: #87cba8; }
+.history-pagination { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 12px 16px; border-top: 1px solid #263b4b; color: #b2c2cf; font-size: 11px; }
+.history-pagination button { min-height: 40px; }
+.history-pagination button:disabled { opacity: .4; cursor: default; }
+.history-game-card { display: grid; align-content: start; gap: 12px; min-width: 0; padding: 14px; border: 1px solid #263e4d; border-radius: 12px; background: #0d1c27; }
+.history-game-card.hit { border-color: #276d4b; background: linear-gradient(135deg,#102b23,#0d1c27 72%); }
+.history-game-meta { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 5px 10px; color: #9eafbd; font-size: 10px; line-height: 1.45; overflow-wrap: anywhere; }
+.history-game-status { color: #b8c4cf; font-weight: 700; }
+.history-game-card.hit .history-game-status { color: #88e9ac; }
+.history-game-card.partial .history-game-status { color: #efce7a; }
+.history-game-card.miss .history-game-status { color: #e5a3a9; }
+.history-game-score { display: grid; grid-template-columns: minmax(0,1fr) auto minmax(0,1fr); align-items: center; gap: 8px; text-align: center; }
+.history-game-team { display: grid; justify-items: center; align-content: start; gap: 7px; min-width: 0; }
+.history-game-team > strong { max-width: 100%; color: #e4edf4; font-size: 11px; line-height: 1.4; overflow-wrap: anywhere; }
+.history-game-crest { width: 39px; height: 44px; }
+.history-game-final { color: #d8e7f3; font-size: 21px; line-height: 1.2; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.history-game-card.hit .history-game-final { color: #8decb2; }
+.history-game-own { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 12px; padding-top: 9px; border-top: 1px solid #28414e; color: #aebdca; font-size: 11px; line-height: 1.5; }
+.history-game-own strong { margin-left: 5px; color: #edf6fb; font-size: 13px; font-variant-numeric: tabular-nums; }
+.history-game-own > span:last-child { color: #9ce1b4; }
+.history-game-card > .round-result-breakdown { grid-column: auto; font-size: 10px; line-height: 1.5; overflow-wrap: anywhere; }
+@media (min-width: 1200px) {
+  .player-history-stats { grid-template-columns: repeat(6,minmax(0,1fr)); }
+}
+@media (max-width: 760px) {
+  .history-filters { padding: 15px; gap: 12px; }
+  .history-filter-controls { grid-template-columns: minmax(0,1fr); gap: 11px; }
+  .history-performance { margin: 18px 0 16px; }
+  .player-history-stats { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; }
+  .player-history-stats .stat-card { padding: 12px; gap: 5px; }
+  .player-history-stats .stat-card > strong { font-size: clamp(18px,5vw,24px); }
+  .history-detail-list:has(.history-game-card) { grid-template-columns: minmax(0,1fr); padding: 12px; }
+  .history-game-card { padding: 12px; }
+  .history-game-crest { width: 34px; height: 39px; }
+  .history-game-final { font-size: 19px; }
+  .history-pagination { padding-inline: 10px; gap: 7px; }
+}
