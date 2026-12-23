@@ -2455,3 +2455,15 @@ a { color: inherit; text-decoration: none; }
   .ranking-pool-picker select, .ranking-content .standing-round-picker select { min-height: 44px; font-size: 16px; }
   .ranking-content .standings-heading { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* Palpites: escudos com área real de 35 × 35 px em todas as telas. */
+.match-list .match-row .team-badge {
+  width: 35px;
+  height: 35px;
+}
+.match-list .match-row .team-badge .team-logo {
+  inset: 0;
+  width: 35px;
+  height: 35px;
+  object-fit: contain;
+}
