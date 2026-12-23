@@ -498,6 +498,9 @@ function renderPublicDetail() {
 function renderAuth() {
   stopMatchClockTimer();
   const register = state.register;
+  const policyVersion = register ? String(document.querySelector('meta[name="futscores-policy-version"]')?.content || "") : "";
+  const policyAvailable = /^[a-f0-9]{64}$/.test(policyVersion);
+  const policyReviewed = register && document.querySelector('meta[name="futscores-policy-reviewed"]')?.content === "1";
   app.innerHTML = `
     <main class="auth-page">
       <section class="auth-hero">
@@ -535,9 +538,16 @@ function renderAuth() {
           <div class="field"><label for="pixKey">Chave Pix (opcional)</label><input id="pixKey" name="pixKey" maxlength="140" placeholder="CPF, e-mail, telefone ou chave aleatória"></div>` : ""}
           ${register ? `<div class="auth-policy-note">
             <label class="auth-age-confirmation"><input type="checkbox" name="adultConfirmed" required><span>Declaro ter 18 anos completos ou mais.</span></label>
-            <p>Antes de criar sua conta, consulte os <a href="/institucional#termos" target="_blank" rel="noopener">Termos de uso</a>, as <a href="/institucional#regras" target="_blank" rel="noopener">Regras do bolão</a> e a <a href="/institucional#privacidade" target="_blank" rel="noopener">Política de privacidade</a>.</p>
+            <fieldset class="auth-policy-acceptance">
+              <legend>Termos e políticas</legend>
+              <p class="auth-policy-links"><a href="/institucional#termos" target="_blank" rel="noopener noreferrer">Termos de uso</a><a href="/institucional#regras" target="_blank" rel="noopener noreferrer">Regulamento dos bolões</a><a href="/institucional#privacidade" target="_blank" rel="noopener noreferrer">Política de privacidade</a><a href="/institucional#cookies" target="_blank" rel="noopener noreferrer">Política de cookies</a><a href="/institucional#responsavel" target="_blank" rel="noopener noreferrer">Participação responsável</a></p>
+              <label class="auth-policy-confirmation"><input type="checkbox" name="termsAccepted" required><span>Li e aceito os Termos de uso e o Regulamento dos bolões.</span></label>
+              <label class="auth-policy-confirmation"><input type="checkbox" name="privacyAcknowledged" required><span>Li e estou ciente das políticas de privacidade, cookies e participação responsável.</span></label>
+              <input type="hidden" name="policyVersion" value="${policyAvailable ? escapeText(policyVersion) : ""}">
+              ${policyAvailable ? `<p class="auth-policy-version">Versão: ${escapeText(policyVersion.slice(0, 12))}${policyReviewed ? "" : " · Documento em revisão"}</p>` : '<p class="auth-policy-unavailable" role="alert">Documentos indisponíveis. Recarregue a página para continuar.</p>'}
+            </fieldset>
           </div>` : ""}
-          <button class="primary-button" type="submit">${register ? "Criar meu perfil" : "Entrar no bolão"} <span aria-hidden="true">→</span></button>
+          <button class="primary-button" type="submit"${register && !policyAvailable ? " disabled" : ""}>${register ? "Criar meu perfil" : "Entrar no bolão"} <span aria-hidden="true">→</span></button>
           ${register ? "" : `<p class="demo-note">No site publicado, crie seu perfil pelo cadastro. A conta demo existe apenas no ambiente local.</p>`}
         </form>
       </section>
@@ -586,7 +596,12 @@ async function submitAuth(event) {
   event.preventDefault();
   const form = new FormData(event.currentTarget);
   const payload = Object.fromEntries(form.entries());
-  if (state.register) payload.adultConfirmed = payload.adultConfirmed === "on";
+  if (state.register) {
+    payload.adultConfirmed = payload.adultConfirmed === "on";
+    payload.termsAccepted = payload.termsAccepted === "on";
+    payload.privacyAcknowledged = payload.privacyAcknowledged === "on";
+    payload.policyVersion = typeof payload.policyVersion === "string" ? payload.policyVersion : "";
+  }
   try {
     const result = await api(state.register ? "/api/register" : "/api/login", {
       method: "POST", body: JSON.stringify(payload),

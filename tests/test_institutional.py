@@ -1,5 +1,7 @@
 """Institutional content, new member declaration and shared data privacy."""
+import hashlib
 import json
+import re
 import tempfile
 import threading
 import unittest
@@ -104,7 +106,10 @@ class InstitutionalTests(unittest.TestCase):
             self.assertIn("18 anos", response["error"])
         with app.connect_db() as db:
             self.assertIsNone(db.execute("SELECT id FROM users WHERE email=?", (payload["email"],)).fetchone())
-        status, response, _ = self.request("/api/register", {**payload, "adultConfirmed": True})
+        status, response, _ = self.request("/api/register", {
+            **payload, "adultConfirmed": True, "termsAccepted": True,
+            "privacyAcknowledged": True, "policyVersion": app.current_policy_document()[1],
+        })
         self.assertEqual(status, 200)
         user_id = response["user"]["id"]
         with app.connect_db() as db:
@@ -118,6 +123,73 @@ class InstitutionalTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT COUNT(*) FROM registration_declarations WHERE user_id=?", (user_id,)).fetchone()[0], 1)
         # Existing accounts continue to log in; no declaration is invented for them.
         self.assertEqual(self.request("/api/login", {"email":"torcedor@futscores.com","password":"torcida123"})[0], 200)
+
+    def test_policy_acceptance_requires_explicit_booleans_and_current_version(self):
+        payload = {"name": "Aceite teste", "email": "aceite@example.test", "password": "testeSenha123", "team": "Palmeiras", "adultConfirmed": True}
+        with patch.dict("os.environ", {"FUTSCORES_LEGAL_OPERATOR": "Responsável teste", "FUTSCORES_LEGAL_REVIEWED": "0"}):
+            status, home, headers = self.request("/")
+            self.assertEqual(status, 200)
+            self.assertIn("no-store", headers["Cache-Control"])
+            version = re.search(r'<meta name="futscores-policy-version" content="([a-f0-9]{64})">', home).group(1)
+            self.assertIn('name="futscores-policy-reviewed" content="0"', home)
+            status, document, headers = self.request("/institucional")
+            self.assertEqual(status, 200)
+            self.assertEqual(headers["X-Futscores-Policy-Version"], version)
+            self.assertEqual(hashlib.sha256(document.encode()).hexdigest(), version)
+            valid = {**payload, "termsAccepted": True, "privacyAcknowledged": True, "policyVersion": version}
+            for field in ("termsAccepted", "privacyAcknowledged"):
+                for invalid in (None, False, "true", 1):
+                    request = dict(valid)
+                    if invalid is None:
+                        request.pop(field)
+                    else:
+                        request[field] = invalid
+                    self.assertEqual(self.request("/api/register", request)[0], 400)
+            for wrong in ("", "0"*64, None):
+                self.assertEqual(self.request("/api/register", {**valid, "policyVersion": wrong})[0], 409)
+            with app.connect_db() as db:
+                self.assertIsNone(db.execute("SELECT id FROM users WHERE email=?", (payload["email"],)).fetchone())
+            status, response, _ = self.request("/api/register", valid)
+            self.assertEqual(status, 200)
+            uid = response["user"]["id"]
+            self.assertEqual(self.request("/api/register", valid)[0], 409)
+            with app.connect_db() as db:
+                accepted = db.execute("SELECT * FROM registration_policy_acceptances WHERE user_id=?", (uid,)).fetchone()
+                snapshot = db.execute("SELECT * FROM legal_document_versions WHERE version=?", (version,)).fetchone()
+                self.assertEqual(accepted["document_version"], version)
+                self.assertEqual(accepted["terms_accepted"], 1)
+                self.assertEqual(accepted["privacy_acknowledged"], 1)
+                self.assertIsNotNone(datetime.fromisoformat(accepted["accepted_at"]).tzinfo)
+                self.assertEqual(snapshot["document_html"], document)
+                self.assertEqual(snapshot["reviewed"], 0)
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM registration_policy_acceptances WHERE user_id=?", (uid,)).fetchone()[0], 1)
+        with patch.dict("os.environ", {"FUTSCORES_LEGAL_OPERATOR": "Responsável teste", "FUTSCORES_LEGAL_REVIEWED": "1"}):
+            updated = app.current_policy_document()[1]
+            self.assertNotEqual(updated, version)
+            self.assertEqual(self.request("/api/register", {**valid, "email": "outro@example.test"})[0], 409)
+            status, response, _ = self.request("/api/register", {
+                **valid, "email": "outro@example.test", "policyVersion": updated,
+            })
+            self.assertEqual(status, 200)
+        app.init_database()
+        with app.connect_db() as db:
+            self.assertEqual(db.execute("SELECT reviewed FROM legal_document_versions WHERE version=?", (version,)).fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT reviewed FROM legal_document_versions WHERE version=?", (updated,)).fetchone()[0], 1)
+            self.assertEqual(db.execute("SELECT document_version FROM registration_policy_acceptances WHERE user_id=?", (uid,)).fetchone()[0], version)
+            existing = db.execute("SELECT id FROM users WHERE email='torcedor@futscores.com'").fetchone()[0]
+            self.assertIsNone(db.execute("SELECT 1 FROM registration_policy_acceptances WHERE user_id=?", (existing,)).fetchone())
+        self.assertEqual(self.request("/api/login", {"email": "torcedor@futscores.com", "password": "torcida123"})[0], 200)
+
+    def test_missing_document_does_not_prevent_existing_login(self):
+        with patch("app.current_policy_document", side_effect=OSError("test document missing")):
+            status, home, _ = self.request("/")
+            self.assertEqual(status, 200)
+            self.assertIn('name="futscores-policy-version" content=""', home)
+            payload = {"name": "Teste", "email": "missing@example.test", "password": "testeSenha123",
+                       "team": "Palmeiras", "adultConfirmed": True, "termsAccepted": True,
+                       "privacyAcknowledged": True, "policyVersion": "0"*64}
+            self.assertEqual(self.request("/api/register", payload)[0], 503)
+            self.assertEqual(self.request("/api/login", {"email":"torcedor@futscores.com","password":"torcida123"})[0], 200)
 
     def test_shared_standings_do_not_include_contact_details(self):
         now = datetime.now(timezone.utc)

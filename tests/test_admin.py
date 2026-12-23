@@ -1172,6 +1172,9 @@ class AdminApiTests(unittest.TestCase):
             "POST",
             {
                 "adultConfirmed": True,
+                "termsAccepted": True,
+                "privacyAcknowledged": True,
+                "policyVersion": app.current_policy_document()[1],
                 "name": "Conta para excluir",
                 "email": "excluir@example.com",
                 "password": "senhaSegura123",
@@ -1216,6 +1219,9 @@ class AdminApiTests(unittest.TestCase):
             "POST",
             {
                 "adultConfirmed": True,
+                "termsAccepted": True,
+                "privacyAcknowledged": True,
+                "policyVersion": app.current_policy_document()[1],
                 "name": "Outro jogador",
                 "email": "outro-jogador@example.com",
                 "password": "senhaSegura123",
@@ -1366,6 +1372,9 @@ class AdminApiTests(unittest.TestCase):
             "POST",
             {
                 "adultConfirmed": True,
+                "termsAccepted": True,
+                "privacyAcknowledged": True,
+                "policyVersion": app.current_policy_document()[1],
                 "name": "Contribuinte",
                 "email": "contribuinte@example.com",
                 "password": "senhaSegura123",
@@ -1452,6 +1461,9 @@ class AdminApiTests(unittest.TestCase):
                 "POST",
                 {
                     "adultConfirmed": True,
+                    "termsAccepted": True,
+                    "privacyAcknowledged": True,
+                    "policyVersion": app.current_policy_document()[1],
                     "name": name,
                     "email": email,
                     "password": "senhaSegura123",
@@ -1753,6 +1765,9 @@ class AdminApiTests(unittest.TestCase):
                     "POST",
                     {
                         "adultConfirmed": True,
+                        "termsAccepted": True,
+                        "privacyAcknowledged": True,
+                        "policyVersion": app.current_policy_document()[1],
                         "name": name,
                         "email": email,
                         "password": "senhaSegura123",
@@ -1984,6 +1999,9 @@ class AdminApiTests(unittest.TestCase):
                 "POST",
                 {
                     "adultConfirmed": True,
+                    "termsAccepted": True,
+                    "privacyAcknowledged": True,
+                    "policyVersion": app.current_policy_document()[1],
                     "name": "Campeã da temporada",
                     "email": "campea-temporada@example.com",
                     "password": "senhaSegura123",
@@ -2443,6 +2461,9 @@ class AdminApiTests(unittest.TestCase):
                 "POST",
                 {
                     "adultConfirmed": True,
+                    "termsAccepted": True,
+                    "privacyAcknowledged": True,
+                    "policyVersion": app.current_policy_document()[1],
                     "name": name,
                     "email": email,
                     "password": "senhaSegura123",
@@ -2981,6 +3002,9 @@ class AdminApiTests(unittest.TestCase):
             "POST",
             {
                 "adultConfirmed": True,
+                "termsAccepted": True,
+                "privacyAcknowledged": True,
+                "policyVersion": app.current_policy_document()[1],
                 "name": "Sem saldo",
                 "email": "sem-saldo-participacao@example.com",
                 "password": "senhaSegura123",

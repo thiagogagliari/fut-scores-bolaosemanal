@@ -1185,6 +1185,21 @@ def init_database() -> None:
             declared_at TEXT NOT NULL
         )""")
 
+        db.execute("""CREATE TABLE IF NOT EXISTS legal_document_versions (
+            version TEXT PRIMARY KEY,
+            document_html TEXT NOT NULL,
+            reviewed INTEGER NOT NULL CHECK(reviewed IN (0, 1)),
+            archived_at TEXT NOT NULL
+        )""")
+        db.execute("""CREATE TABLE IF NOT EXISTS registration_policy_acceptances (
+            user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            document_version TEXT NOT NULL REFERENCES legal_document_versions(version) ON DELETE RESTRICT,
+            terms_accepted INTEGER NOT NULL CHECK(terms_accepted = 1),
+            privacy_acknowledged INTEGER NOT NULL CHECK(privacy_acknowledged = 1),
+            accepted_at TEXT NOT NULL,
+            PRIMARY KEY(user_id, document_version)
+        )""")
+
         if not db.execute(
             "SELECT 1 FROM app_settings WHERE key = 'teams_seeded'"
         ).fetchone():
@@ -4276,6 +4291,25 @@ def record_admin_audit(
     )
 
 
+def current_policy_document() -> tuple[str, str, bool]:
+    """Return the exact publicly rendered document, its fingerprint and review status."""
+    content = (ROOT / "templates" / "institucional.html").read_text(encoding="utf-8")
+    operator = os.environ.get("FUTSCORES_LEGAL_OPERATOR", "").strip()
+    reviewed = bool(operator and os.environ.get("FUTSCORES_LEGAL_REVIEWED") == "1")
+    notice = "" if reviewed else (
+        '<p class="institutional-review" role="note"><strong>Versão para revisão.</strong> '
+        'Documentos sujeitos à confirmação dos dados do responsável e à revisão jurídica '
+        'antes da publicação definitiva.</p>'
+    )
+    substitutions = {
+        "{{OPERATOR}}": escape_html(operator or "Identificação jurídica pendente de confirmação"),
+        "{{REVIEW_NOTICE}}": notice,
+    }
+    content = re.sub(r"\{\{(?:OPERATOR|REVIEW_NOTICE)\}\}", lambda match: substitutions[match.group(0)], content)
+    version = hashlib.sha256(content.encode("utf-8")).hexdigest()
+    return content, version, reviewed
+
+
 class FutScoresHandler(BaseHTTPRequestHandler):
     server_version = "FutScores/1.0"
 
@@ -6082,24 +6116,13 @@ class FutScoresHandler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         if path == "/institucional":
             try:
-                content = (ROOT / "templates" / "institucional.html").read_text(encoding="utf-8")
+                content, version, _ = current_policy_document()
             except OSError:
                 self._send(HTTPStatus.NOT_FOUND, {"error": "Página não encontrada."})
                 return
-            operator = os.environ.get("FUTSCORES_LEGAL_OPERATOR", "").strip()
-            reviewed = bool(operator and os.environ.get("FUTSCORES_LEGAL_REVIEWED") == "1")
-            # Substitution is a single pass, with escaped environment-provided identity.
-            notice = "" if reviewed else (
-                '<p class="institutional-review" role="note"><strong>Versão para revisão.</strong> '
-                'Documentos sujeitos à confirmação dos dados do responsável e à revisão jurídica '
-                'antes da publicação definitiva.</p>'
-            )
-            substitutions = {
-                "{{OPERATOR}}": escape_html(operator or "Identificação jurídica pendente de confirmação"),
-                "{{REVIEW_NOTICE}}": notice,
-            }
-            content = re.sub(r"\{\{(?:OPERATOR|REVIEW_NOTICE)\}\}", lambda match: substitutions[match.group(0)], content)
-            self._send(HTTPStatus.OK, content, "text/html; charset=utf-8", {"Cache-Control": "no-store"})
+            self._send(HTTPStatus.OK, content, "text/html; charset=utf-8", {
+                "Cache-Control": "no-store", "X-Futscores-Policy-Version": version,
+            })
             return
         live_match = re.fullmatch(r"/api/live-score/(\d{1,12})", path)
         if live_match:
@@ -6392,6 +6415,16 @@ class FutScoresHandler(BaseHTTPRequestHandler):
         except OSError:
             self._send(HTTPStatus.NOT_FOUND, {"error": "Arquivo não encontrado."})
             return
+        if path == "/":
+            try:
+                _, policy_version, reviewed = current_policy_document()
+            except OSError:
+                # A missing policy must not break existing logins.
+                policy_version, reviewed = "", False
+            content = content.replace(b"{{POLICY_VERSION}}", policy_version.encode("ascii"))
+            content = content.replace(b"{{POLICY_REVIEWED}}", b"1" if reviewed else b"0")
+            self._send(HTTPStatus.OK, content, content_type, {"Cache-Control": "no-store"})
+            return
         self._send(HTTPStatus.OK, content, content_type)
 
     def do_POST(self) -> None:
@@ -6617,6 +6650,18 @@ class FutScoresHandler(BaseHTTPRequestHandler):
             if body.get("adultConfirmed") is not True:
                 self._send(HTTPStatus.BAD_REQUEST, {"error": "Confirme que você tem 18 anos completos ou mais para criar sua conta."})
                 return
+            if body.get("termsAccepted") is not True or body.get("privacyAcknowledged") is not True:
+                self._send(HTTPStatus.BAD_REQUEST, {"error": "Aceite os Termos de uso e o Regulamento e confirme a ciência das políticas para criar sua conta."})
+                return
+            try:
+                policy_html, policy_version, policy_reviewed = current_policy_document()
+            except OSError:
+                self._send(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "Os documentos do site estão temporariamente indisponíveis. Tente novamente mais tarde."})
+                return
+            submitted_version = body.get("policyVersion")
+            if not isinstance(submitted_version, str) or submitted_version != policy_version:
+                self._send(HTTPStatus.CONFLICT, {"error": "Os documentos foram atualizados ou não estão disponíveis neste cadastro. Recarregue a página, consulte a nova versão e confirme novamente."})
+                return
             name = str(body.get("name", "")).strip()
             team = str(body.get("team", "")).strip()
             try:
@@ -6645,10 +6690,22 @@ class FutScoresHandler(BaseHTTPRequestHandler):
                         (name, email, hash_password(password), team, phone, pix_key),
                     )
                     user_id = cursor.fetchone()[0]
+                    accepted_at = datetime.now(timezone.utc).isoformat()
                     db.execute(
                         """INSERT INTO registration_declarations(user_id, minimum_age, declaration_version, declared_at)
                            VALUES (?, 18, ?, ?)""",
-                        (user_id, AGE_DECLARATION_VERSION, datetime.now(timezone.utc).isoformat()),
+                        (user_id, AGE_DECLARATION_VERSION, accepted_at),
+                    )
+                    db.execute(
+                        """INSERT INTO legal_document_versions(version, document_html, reviewed, archived_at)
+                           VALUES (?, ?, ?, ?) ON CONFLICT(version) DO NOTHING""",
+                        (policy_version, policy_html, int(policy_reviewed), accepted_at),
+                    )
+                    db.execute(
+                        """INSERT INTO registration_policy_acceptances(user_id, document_version,
+                               terms_accepted, privacy_acknowledged, accepted_at)
+                           VALUES (?, ?, 1, 1, ?)""",
+                        (user_id, policy_version, accepted_at),
                     )
             except DB_INTEGRITY_ERRORS:
                 self._send(HTTPStatus.CONFLICT, {"error": "Este e-mail já está cadastrado."})

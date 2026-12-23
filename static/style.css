@@ -2543,3 +2543,38 @@ a { color: inherit; text-decoration: none; }
   .institutional-footer nav { width: 100%; gap: 2px 13px; }
   .institutional-footer nav a { min-height: 44px; font-size: 11px; }
 }
+
+/* Cadastro: confirmação explícita e links legíveis também no celular. */
+.auth-policy-acceptance {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+  padding: 14px 12px 12px;
+  border: 1px solid #2c4150;
+  border-radius: 11px;
+  background: #0b1721;
+}
+.auth-policy-acceptance legend { padding: 0 6px; color: #e3edf4; font-size: 12px; font-weight: 800; }
+.auth-policy-acceptance .auth-policy-links { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 12px; margin: 0 0 4px; }
+.auth-policy-links a { display: inline-flex; align-items: center; min-height: 30px; font-size: 12px; line-height: 1.4; }
+.auth-policy-confirmation {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 8px 0;
+  min-height: 43px;
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.55;
+}
+.auth-policy-confirmation input { flex: 0 0 auto; width: 19px; height: 19px; margin: 0; accent-color: var(--green); }
+.auth-policy-confirmation span { min-width: 0; overflow-wrap: break-word; }
+.auth-policy-acceptance .auth-policy-version { color: #aebdca; padding-top: 7px; border-top: 1px solid #263746; font-size: 10px; overflow-wrap: anywhere; }
+.auth-policy-acceptance .auth-policy-unavailable { color: #ffd8a0; }
+.auth-card .primary-button:disabled { opacity: .55; cursor: not-allowed; transform: none; }
+@media (max-width: 800px) {
+  .auth-policy-acceptance { padding: 12px 10px; }
+  .auth-policy-links a { min-height: 40px; }
+  .auth-policy-confirmation { font-size: 12px; min-height: 44px; }
+}
