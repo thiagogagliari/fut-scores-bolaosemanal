@@ -332,6 +332,21 @@ function showMatchReminderNotifications(notifications, roundId = state.data.roun
   toast(actionAlerts.join(" · "));
 }
 
+function renderInstitutionalFooter() {
+  return `<footer class="footer institutional-footer">
+    <a class="brand" href="/">FUT<span>//</span>SCORES</a>
+    <nav aria-label="Informações institucionais">
+      <a href="/institucional#sobre">Sobre</a>
+      <a href="/institucional#regras">Regras do bolão</a>
+      <a href="/institucional#termos">Termos de uso</a>
+      <a href="/institucional#privacidade">Privacidade</a>
+      <a href="/institucional#cookies">Cookies</a>
+      <a href="/institucional#responsavel">Participação responsável · 18+</a>
+      <a href="/institucional#contato">Contato</a>
+    </nav>
+  </footer>`;
+}
+
 function renderPublicHome() {
   stopMatchClockTimer();
   const catalog = state.publicCatalog || { competitions: [], weeklyRounds: [] };
@@ -373,7 +388,7 @@ function renderPublicHome() {
         <button type="button" data-public-filter="all" class="${state.publicFilter === "all" ? "active" : ""}">Todos</button></div></div>
       <div class="public-pool-list">${cards || `<div class="public-empty"><strong>Nenhum bolão encontrado</strong><span>Não há bolões nesta categoria no momento.</span></div>`}</div></section>
       <section class="public-bottom-cta"><div><p class="eyebrow">Faça parte da disputa</p><h2>Entre para o FUTSCORES</h2><p>Crie seu perfil para enviar palpites, acompanhar sua pontuação e disputar premiações.</p></div><button class="primary-button" type="button" data-public-auth="register">Criar meu perfil</button></section>
-    </main><footer class="footer"><span>FUTSCORES</span><span>Feito para quem vive futebol ⚽</span></footer>`;
+    </main>${renderInstitutionalFooter()}`;
   app.querySelectorAll("[data-public-filter]").forEach((button) => button.addEventListener("click", () => {
     state.publicFilter = button.dataset.publicFilter;
     renderPublicHome();
@@ -471,7 +486,7 @@ function renderPublicDetail() {
       ${state.loggedDetail ? "" : `<button class="primary-button" type="button" data-public-auth="${detail.status === "finished" ? "login" : "register"}">${detail.status === "finished" ? "Entrar para acompanhar" : "Quero participar"}</button>`}</section>
       <nav class="public-detail-tabs" aria-label="Informações do bolão"><button type="button" data-public-detail-tab="matches" class="${state.publicDetailTab === "matches" ? "active" : ""}">Jogos e resultados</button><button type="button" data-public-detail-tab="standings" class="${state.publicDetailTab === "standings" ? "active" : ""}">Classificação</button></nav>
       ${state.publicDetailTab === "matches" ? `<section class="public-detail-content"><div class="public-round-filter"><label for="public-round-select">Rodada</label><select id="public-round-select">${detail.kind !== "competition" ? "" : ""}${roundOptions}</select></div><div class="round-result-matches">${matchCards || `<div class="public-empty">Nenhum jogo cadastrado nesta rodada.</div>`}</div></section>` : `<section class="public-detail-content"><h2>Classificação</h2><p class="subtle">Pontuação dos participantes elegíveis. Palpites individuais permanecem privados.</p><div class="public-standing-list">${standings || `<div class="public-empty">A classificação estará disponível após os primeiros resultados.</div>`}</div></section>`}
-    </main><footer class="footer"><span>FUTSCORES</span><span>Feito para quem vive futebol ⚽</span></footer>`;
+    </main>${renderInstitutionalFooter()}`;
   app.querySelectorAll("[data-public-home]").forEach((button) => button.addEventListener("click", () => { state.publicDetail = null; state.publicDetailRound = "all"; renderPublicHome(); }));
   app.querySelectorAll("[data-logged-detail-home]").forEach((button) => button.addEventListener("click", () => { state.publicDetail = null; state.loggedDetail = false; state.tab = state.loggedDetailReturnTab || "boloes"; renderApp(); }));
   app.querySelectorAll("[data-public-auth]").forEach((button) => button.addEventListener("click", () => { state.register = button.dataset.publicAuth === "register"; state.authVisible = true; renderAuth(); }));
@@ -518,11 +533,15 @@ function renderAuth() {
           ${register ? `<div class="field"><label for="team">Time do coração</label><select id="team" name="team" required><option value="">Escolha seu time</option>${state.teams.map((team) => `<option value="${escapeText(team.name)}">${escapeText(team.name)}</option>`).join("")}</select></div>` : ""}
           ${register ? `<div class="field"><label for="phone">Telefone (opcional)</label><input id="phone" name="phone" type="tel" autocomplete="tel" maxlength="30" placeholder="(11) 99999-9999"></div>
           <div class="field"><label for="pixKey">Chave Pix (opcional)</label><input id="pixKey" name="pixKey" maxlength="140" placeholder="CPF, e-mail, telefone ou chave aleatória"></div>` : ""}
+          ${register ? `<div class="auth-policy-note">
+            <label class="auth-age-confirmation"><input type="checkbox" name="adultConfirmed" required><span>Declaro ter 18 anos completos ou mais.</span></label>
+            <p>Antes de criar sua conta, consulte os <a href="/institucional#termos" target="_blank" rel="noopener">Termos de uso</a>, as <a href="/institucional#regras" target="_blank" rel="noopener">Regras do bolão</a> e a <a href="/institucional#privacidade" target="_blank" rel="noopener">Política de privacidade</a>.</p>
+          </div>` : ""}
           <button class="primary-button" type="submit">${register ? "Criar meu perfil" : "Entrar no bolão"} <span aria-hidden="true">→</span></button>
           ${register ? "" : `<p class="demo-note">No site publicado, crie seu perfil pelo cadastro. A conta demo existe apenas no ambiente local.</p>`}
         </form>
       </section>
-    </main>`;
+    </main>${renderInstitutionalFooter()}`;
 
   bindPhoneMask(app);
   app.querySelector("[data-back-public]")?.addEventListener("click", () => {
@@ -567,6 +586,7 @@ async function submitAuth(event) {
   event.preventDefault();
   const form = new FormData(event.currentTarget);
   const payload = Object.fromEntries(form.entries());
+  if (state.register) payload.adultConfirmed = payload.adultConfirmed === "on";
   try {
     const result = await api(state.register ? "/api/register" : "/api/login", {
       method: "POST", body: JSON.stringify(payload),
@@ -2842,7 +2862,7 @@ function renderApp() {
     </header>
     <main class="page-wrap">${mainContent}
     </main>
-    <footer class="footer"><span>Fut Scores</span><span>Feito para quem vive futebol ⚽</span></footer>`;
+    ${renderInstitutionalFooter()}`;
 
   app.querySelector('[data-competition-round][aria-current="true"]')?.scrollIntoView({ block: "nearest", inline: "center" });
   bindPhoneMask(app);

@@ -13,6 +13,7 @@ import time
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from html import escape as escape_html
 from http import HTTPStatus
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -36,6 +37,7 @@ DB_INTEGRITY_ERRORS: tuple[type[Exception], ...] = (sqlite3.IntegrityError,)
 BRAZIL_TIMEZONE = ZoneInfo("America/Sao_Paulo")
 LEGACY_SCORING_VERSION = 1
 CURRENT_SCORING_VERSION = 2
+AGE_DECLARATION_VERSION = "2026-12-23"
 
 TEAMS = [
     "Alemanha", "América/MG", "Arsenal", "Atalanta", "Athletic Club",
@@ -1176,6 +1178,13 @@ def init_database() -> None:
         else:
             create_sqlite_schema(db)
 
+        db.execute("""CREATE TABLE IF NOT EXISTS registration_declarations (
+            user_id BIGINT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+            minimum_age INTEGER NOT NULL CHECK(minimum_age = 18),
+            declaration_version TEXT NOT NULL,
+            declared_at TEXT NOT NULL
+        )""")
+
         if not db.execute(
             "SELECT 1 FROM app_settings WHERE key = 'teams_seeded'"
         ).fetchone():
@@ -1846,7 +1855,9 @@ def make_round_standings(
         ]
         standings.append(
             {
-                **public_user(member),
+                "id": member["id"],
+                "name": member["name"],
+                "team": member["team"],
                 "points": sum(item["points"] for item in member_scores),
                 "exact": sum(item["exact"] for item in member_scores),
                 "outcomeCorrect": sum(
@@ -6069,6 +6080,27 @@ class FutScoresHandler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         path = urlparse(self.path).path
+        if path == "/institucional":
+            try:
+                content = (ROOT / "templates" / "institucional.html").read_text(encoding="utf-8")
+            except OSError:
+                self._send(HTTPStatus.NOT_FOUND, {"error": "Página não encontrada."})
+                return
+            operator = os.environ.get("FUTSCORES_LEGAL_OPERATOR", "").strip()
+            reviewed = bool(operator and os.environ.get("FUTSCORES_LEGAL_REVIEWED") == "1")
+            # Substitution is a single pass, with escaped environment-provided identity.
+            notice = "" if reviewed else (
+                '<p class="institutional-review" role="note"><strong>Versão para revisão.</strong> '
+                'Documentos sujeitos à confirmação dos dados do responsável e à revisão jurídica '
+                'antes da publicação definitiva.</p>'
+            )
+            substitutions = {
+                "{{OPERATOR}}": escape_html(operator or "Identificação jurídica pendente de confirmação"),
+                "{{REVIEW_NOTICE}}": notice,
+            }
+            content = re.sub(r"\{\{(?:OPERATOR|REVIEW_NOTICE)\}\}", lambda match: substitutions[match.group(0)], content)
+            self._send(HTTPStatus.OK, content, "text/html; charset=utf-8", {"Cache-Control": "no-store"})
+            return
         live_match = re.fullmatch(r"/api/live-score/(\d{1,12})", path)
         if live_match:
             user = self._require_user()
@@ -6582,6 +6614,9 @@ class FutScoresHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/register":
+            if body.get("adultConfirmed") is not True:
+                self._send(HTTPStatus.BAD_REQUEST, {"error": "Confirme que você tem 18 anos completos ou mais para criar sua conta."})
+                return
             name = str(body.get("name", "")).strip()
             team = str(body.get("team", "")).strip()
             try:
@@ -6610,6 +6645,11 @@ class FutScoresHandler(BaseHTTPRequestHandler):
                         (name, email, hash_password(password), team, phone, pix_key),
                     )
                     user_id = cursor.fetchone()[0]
+                    db.execute(
+                        """INSERT INTO registration_declarations(user_id, minimum_age, declaration_version, declared_at)
+                           VALUES (?, 18, ?, ?)""",
+                        (user_id, AGE_DECLARATION_VERSION, datetime.now(timezone.utc).isoformat()),
+                    )
             except DB_INTEGRITY_ERRORS:
                 self._send(HTTPStatus.CONFLICT, {"error": "Este e-mail já está cadastrado."})
                 return

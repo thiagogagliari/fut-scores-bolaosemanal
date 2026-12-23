@@ -1171,6 +1171,7 @@ class AdminApiTests(unittest.TestCase):
             "/api/register",
             "POST",
             {
+                "adultConfirmed": True,
                 "name": "Conta para excluir",
                 "email": "excluir@example.com",
                 "password": "senhaSegura123",
@@ -1214,6 +1215,7 @@ class AdminApiTests(unittest.TestCase):
             "/api/register",
             "POST",
             {
+                "adultConfirmed": True,
                 "name": "Outro jogador",
                 "email": "outro-jogador@example.com",
                 "password": "senhaSegura123",
@@ -1363,6 +1365,7 @@ class AdminApiTests(unittest.TestCase):
             "/api/register",
             "POST",
             {
+                "adultConfirmed": True,
                 "name": "Contribuinte",
                 "email": "contribuinte@example.com",
                 "password": "senhaSegura123",
@@ -1448,6 +1451,7 @@ class AdminApiTests(unittest.TestCase):
                 "/api/register",
                 "POST",
                 {
+                    "adultConfirmed": True,
                     "name": name,
                     "email": email,
                     "password": "senhaSegura123",
@@ -1748,6 +1752,7 @@ class AdminApiTests(unittest.TestCase):
                     "/api/register",
                     "POST",
                     {
+                        "adultConfirmed": True,
                         "name": name,
                         "email": email,
                         "password": "senhaSegura123",
@@ -1978,6 +1983,7 @@ class AdminApiTests(unittest.TestCase):
                 "/api/register",
                 "POST",
                 {
+                    "adultConfirmed": True,
                     "name": "Campeã da temporada",
                     "email": "campea-temporada@example.com",
                     "password": "senhaSegura123",
@@ -2436,6 +2442,7 @@ class AdminApiTests(unittest.TestCase):
                 "/api/register",
                 "POST",
                 {
+                    "adultConfirmed": True,
                     "name": name,
                     "email": email,
                     "password": "senhaSegura123",
@@ -2973,6 +2980,7 @@ class AdminApiTests(unittest.TestCase):
             "/api/register",
             "POST",
             {
+                "adultConfirmed": True,
                 "name": "Sem saldo",
                 "email": "sem-saldo-participacao@example.com",
                 "password": "senhaSegura123",
