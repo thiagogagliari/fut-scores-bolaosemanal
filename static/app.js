@@ -448,7 +448,7 @@ function renderPublicDetail() {
     const payout = Number(entry.payoutCents || 0) > 0
       ? `<span class="public-standing-prize">${detail.prizePoolIsActual ? "Recebido" : "Previsto"}: <strong>${formatCurrency(entry.payoutCents)}</strong></span>`
       : "";
-    return `<div class="public-standing-row${podiumClass}"><span class="public-standing-rank">${entry.rank}º</span>${entry.teamCrestUrl ? `<img class="public-standing-crest" src="${escapeText(entry.teamCrestUrl)}" alt="Escudo do time de ${escapeText(entry.name)}" loading="lazy" onerror="this.style.display='none'">` : `<span class="public-standing-crest-fallback" aria-hidden="true">⚽</span>`}<div class="public-standing-info"><strong>${escapeText(entry.name)}</strong><small>${entry.exact} exato(s) · ${entry.outcomeCorrect || 0} resultado(s) correto(s)</small>${payout}</div><b>${entry.points} pts</b></div>`;
+    return `<div class="public-standing-row${podiumClass}"><span class="public-standing-rank">${entry.rank}º</span>${entry.teamCrestUrl ? `<img class="public-standing-crest" src="${escapeText(entry.teamCrestUrl)}" alt="Escudo do time de ${escapeText(entry.name)}" loading="lazy" onerror="this.style.display='none'">` : `<span class="public-standing-crest-fallback" aria-hidden="true">⚽</span>`}<div class="public-standing-info"><strong>${escapeText(entry.name)}</strong><div class="standing-details">${renderStandingRecord(entry, false)}${payout}</div></div><b>${entry.points} pts</b></div>`;
   }).join("");
   const prizeRows = (detail.positionPrizes || []).map((prize) => `<span>${prize.place}º lugar<strong>${formatCurrency(prize.amountCents || 0)}</strong></span>`).join("");
   const roundOptions = rounds.map((round) => `<option value="${round.number || 1}" ${String(state.publicDetailRound) === String(round.number || 1) ? "selected" : ""}>${escapeText(round.name)}</option>`).join("");
@@ -1489,6 +1489,10 @@ function getSelectedRankingRound() {
     || currentRound;
 }
 
+function renderStandingRecord(member, includeTeam = true) {
+  return `<small class="standing-record">${includeTeam ? `<span class="standing-team-name">${escapeText(member.team)}</span><span class="standing-record-separator"> · </span>` : ""}<span class="standing-record-stat">${member.exact} exato(s)</span><span class="standing-record-separator"> · </span><span class="standing-record-stat">${member.outcomeCorrect || 0} resultado(s) correto(s)</span></small>`;
+}
+
 function renderStandingRank(rank, showAwards = true) {
   if (!showAwards || rank > 3) return `<span class="standing-rank">${rank}</span>`;
   const color = ["", "gold", "silver", "bronze"][rank];
@@ -1523,11 +1527,11 @@ function renderStandings() {
       ${renderStandingRank(member.rank, showAwards)}${teamCrest(member.team, "standing-crest")}
       <div class="standing-copy"><button class="standing-profile-link" type="button" data-player-profile="${member.id}" aria-label="Ver perfil de ${escapeText(member.name)}">
         <strong class="${userClass}">${escapeText(member.name)}${member.id === state.user.id ? " (você)" : ""}</strong></button>
-        <small>${escapeText(member.team)} · ${member.exact} exato(s) · ${member.outcomeCorrect} resultado(s) correto(s)</small>${renderStandingMovement(member.positionChange)}
-        ${payoutLabel && member.payoutCents > 0 ? `<span class="standing-prize">${payoutLabel}: <strong>${formatCurrency(member.payoutCents)}</strong></span>` : ""}</div>
+        <div class="standing-details">${renderStandingRecord(member)}${renderStandingMovement(member.positionChange)}
+        ${payoutLabel && member.payoutCents > 0 ? `<span class="standing-prize">${payoutLabel}: <strong>${formatCurrency(member.payoutCents)}</strong></span>` : ""}</div></div>
       <span class="standing-points">${member.points}<small>pts</small></span>
       <button class="compare-button${member.id === state.selectedMember ? " selected" : ""}" data-compare="${member.id}" aria-label="Comparar palpites de ${escapeText(member.name)}" title="Comparar palpites" aria-pressed="${member.id === state.selectedMember}" ${member.id === state.user.id ? "disabled" : ""}>
-        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg><span class="standing-mobile-compare-label" aria-hidden="true">Comparar</span>
       </button>
     </div>`;
   }).join("") : `<p class="empty-note">Ainda não há participantes elegíveis nesta classificação.</p>`;
@@ -2021,8 +2025,8 @@ function renderHistory() {
     <section class="history-round-standings"><h3>Classificação desta rodada</h3>
       ${active.standings.length ? active.standings.map((member) => `<div class="standing-row">
         ${renderStandingRank(member.rank)}${teamCrest(member.team, "standing-crest")}
-        <div class="standing-copy"><strong>${escapeText(member.name)}${member.id === state.user.id ? " (você)" : ""}</strong><small>${escapeText(member.team)} · ${member.exact} exato(s) · ${member.outcomeCorrect} resultado(s) correto(s)</small></div>
-        <span class="standing-points">${member.points}</span>
+        <div class="standing-copy"><strong>${escapeText(member.name)}${member.id === state.user.id ? " (você)" : ""}</strong><div class="standing-details">${renderStandingRecord(member)}</div></div>
+        <span class="standing-points">${member.points}<small class="standing-mobile-points-label">pts</small></span>
       </div>`).join("") : `<p class="empty-note">Nenhum participante elegível nesta rodada.</p>`}
     </section>
     <div class="history-detail-list">${active.matches.map((match) => isPlayer ? renderHistoryGame(match, active) : `<div class="history-match${match.cancelled ? " match-cancelled" : ""}"><span>${escapeText(match.home)} × ${escapeText(match.away)}${match.pick ? `<small>Seu palpite: ${match.pick[0]} – ${match.pick[1]}</small>` : ""}</span><div><strong>${match.cancelled ? "Anulado · 0 pontos" : `${match.homeResult} – ${match.awayResult}`}</strong>${match.pickPoints !== null ? `<small>${match.pickPoints} ponto(s)${match.pickBoosted ? " · bônus 2×" : ""}</small>${renderPointBreakdown(match.pickBreakdown)}` : ""}</div></div>`).join("")}</div></section>` : ""}`;

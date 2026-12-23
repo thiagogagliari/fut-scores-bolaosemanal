@@ -2033,3 +2033,326 @@ a { color: inherit; text-decoration: none; }
   .history-game-final { font-size: 19px; }
   .history-pagination { padding-inline: 10px; gap: 7px; }
 }
+
+/* Classificação — cards mobile sem comprimir nomes em uma coluna estreita.
+   A tabela de desktop conserva suas colunas e seus formatos anteriores. */
+.standing-mobile-compare-label,
+.standing-mobile-points-label { display: none; }
+
+@media (max-width: 800px) {
+  .standings-list { display: grid; min-width: 0; gap: 9px; padding: 10px; }
+  .history-round-standings { display: grid; min-width: 0; gap: 9px; padding: 12px 10px 0; }
+  .history-round-standings h3 { margin: 0 2px 2px; }
+  .public-standing-list { min-width: 0; gap: 9px; }
+
+  .standings-list .standing-row,
+  .history-round-standings .standing-row,
+  .public-standing-list .public-standing-row {
+    display: grid;
+    grid-template-columns: 28px 36px minmax(0, 1fr) minmax(86px, 106px);
+    grid-template-areas:
+      "rank crest name name"
+      "details details details details"
+      "points points points compare";
+    align-items: center;
+    gap: 8px 7px;
+    width: 100%;
+    min-width: 0;
+    min-height: 0;
+    padding: 11px;
+    border: 1px solid #2a4252;
+    border-radius: 12px;
+    background: #0d1e2a;
+  }
+  .standings-list .standing-row:last-child,
+  .history-round-standings .standing-row:last-child { border-bottom: 1px solid #2a4252; }
+  .history-round-standings .standing-row,
+  .public-standing-list .public-standing-row {
+    grid-template-columns: 28px 36px minmax(0, 1fr) minmax(56px, 76px);
+    grid-template-areas:
+      "rank crest name name"
+      "details details details points";
+  }
+
+  .standing-row > .standing-rank,
+  .public-standing-row > .public-standing-rank {
+    grid-area: rank;
+    display: grid;
+    align-content: center;
+    justify-items: center;
+    width: 28px;
+    min-height: 38px;
+    padding: 4px 0;
+    border-radius: 7px;
+    background: #0a1721;
+    color: #b6c6d4;
+    font-size: 12px;
+    line-height: 1.2;
+    text-align: center;
+    overflow-wrap: anywhere;
+  }
+  .standing-row > .standing-award { gap: 3px; }
+  .standing-row > .standing-award svg { width: 19px; height: 19px; }
+  .standing-row > .standing-award b { font-size: 11px; }
+  .standing-row > .standing-award-gold { color: #ffd34e; }
+  .standing-row > .standing-award-silver { color: #d7dce5; }
+  .standing-row > .standing-award-bronze { color: #edaa79; }
+  .standing-row > .standing-crest,
+  .public-standing-row > .public-standing-crest,
+  .public-standing-row > .public-standing-crest-fallback {
+    grid-area: crest;
+    width: 36px;
+    height: 40px;
+    align-self: center;
+    justify-self: center;
+    object-fit: contain;
+  }
+  .public-standing-row > .public-standing-crest-fallback { height: 36px; }
+
+  /* Os wrappers não criam uma coluna própria: o nome tem toda a largura
+     à direita do escudo, enquanto estatísticas e ações ficam abaixo. */
+  .standing-row .standing-copy,
+  .public-standing-row .public-standing-info { display: contents; }
+  .standing-row .standing-profile-link,
+  .history-round-standings .standing-copy > strong,
+  .public-standing-row .public-standing-info > strong {
+    grid-area: name;
+    min-width: 0;
+    max-width: 100%;
+    min-height: 40px;
+    align-self: center;
+    display: flex;
+    align-items: center;
+    text-align: left;
+  }
+  .standing-row .standing-profile-link {
+    width: 100%;
+    min-height: 44px;
+    padding: 2px 0;
+    border-radius: 6px;
+  }
+  .standing-row .standing-copy strong,
+  .public-standing-row .public-standing-info > strong {
+    min-width: 0;
+    max-width: 100%;
+    overflow: visible;
+    text-overflow: clip;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    word-break: normal;
+    color: #f0f6fb;
+    font-size: 14px;
+    font-weight: 800;
+    line-height: 1.35;
+    font-style: normal;
+  }
+  .standing-row .standing-copy strong.current-user { color: var(--green); }
+  .standing-row .standing-copy strong.round-leader { color: #f4d580; }
+
+  .standing-row .standing-details,
+  .public-standing-row .standing-details {
+    grid-area: details;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px 9px;
+    min-width: 0;
+    padding-top: 7px;
+    border-top: 1px solid #243b4a;
+  }
+  .standing-row .standing-copy .standing-record,
+  .public-standing-row .standing-record {
+    display: flex;
+    flex: 1 1 100%;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px;
+    width: 100%;
+    min-width: 0;
+    margin: 0;
+    overflow: visible;
+    text-overflow: clip;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-align: left;
+    color: #b7c6d4;
+    font-size: 11px;
+    line-height: 1.4;
+  }
+  .standing-record .standing-team-name {
+    flex: 0 0 100%;
+    min-width: 0;
+    color: #9bb0c1;
+    overflow-wrap: anywhere;
+  }
+  .standing-record .standing-record-separator { display: none; }
+  .standing-record .standing-record-stat {
+    min-width: 0;
+    max-width: 100%;
+    padding: 3px 7px;
+    border: 1px solid #294652;
+    border-radius: 6px;
+    background: #0a1721;
+    color: #cbdae4;
+    overflow-wrap: anywhere;
+  }
+  .standing-row .standing-movement {
+    margin: 0;
+    padding: 3px 7px;
+    border-radius: 6px;
+    background: #0a1721;
+    font-size: 11px;
+    line-height: 1.3;
+    white-space: normal;
+  }
+  .standing-row .standing-movement.up { color: #71e6a0; }
+  .standing-row .standing-movement.down { color: #ff9398; }
+  .standing-row .standing-prize,
+  .public-standing-row .public-standing-prize {
+    display: block;
+    min-width: 0;
+    flex: 1 1 auto;
+    margin: 0;
+    color: #bdcbd6;
+    font-size: 11px;
+    line-height: 1.4;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .standing-row .standing-prize strong,
+  .public-standing-row .public-standing-prize strong {
+    display: inline;
+    color: #8debac;
+    font-size: 12px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .standing-row > .standing-points,
+  .public-standing-row > b {
+    grid-area: points;
+    display: flex;
+    align-items: baseline;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: 3px 5px;
+    align-self: stretch;
+    align-content: center;
+    min-width: 0;
+    padding: 6px 9px;
+    border: 1px solid #275d44;
+    border-radius: 8px;
+    background: #10271e;
+    color: #8be9aa;
+    font-size: 18px;
+    font-weight: 900;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.25;
+    text-align: center;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .standing-row > .standing-points small {
+    display: inline;
+    margin: 0;
+    color: #a2cdb2;
+    font-size: 10px;
+    font-weight: 700;
+  }
+  .public-standing-row > b { font-size: 15px; padding: 6px 4px; }
+  .standing-row > .compare-button {
+    grid-area: compare;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    width: 100%;
+    min-width: 0;
+    min-height: 44px;
+    height: auto;
+    padding: 7px 4px;
+    border-color: #3b5869;
+    background: #102330;
+    color: #dce8f1;
+    line-height: 1.2;
+  }
+  .standing-row > .compare-button svg { width: 18px; height: 18px; flex: 0 0 18px; }
+  .standing-row .standing-mobile-compare-label { display: inline; font-size: 11px; white-space: normal; }
+  .standing-row > .compare-button:hover,
+  .standing-row > .compare-button.selected { border-color: var(--cyan); color: var(--cyan); }
+  .standing-row > .compare-button:disabled { opacity: .45; }
+
+  /* Pódio continua reconhecível, com texto claro em vez de texto escuro
+     sobre o extremo mais escuro do degradê metálico. */
+  .standing-podium-gold, .public-standing-podium-gold { --podium-accent: #f1c44f; --podium-border: #80652d; --podium-tint: #2e2819; }
+  .standing-podium-silver, .public-standing-podium-silver { --podium-accent: #cfdbe6; --podium-border: #596a7b; --podium-tint: #242c35; }
+  .standing-podium-bronze, .public-standing-podium-bronze { --podium-accent: #efa877; --podium-border: #82583c; --podium-tint: #30241e; }
+  .standing-row:is(.standing-podium-gold,.standing-podium-silver,.standing-podium-bronze),
+  .public-standing-row:is(.public-standing-podium-gold,.public-standing-podium-silver,.public-standing-podium-bronze) {
+    border-color: var(--podium-border) !important;
+    background: linear-gradient(125deg, var(--podium-tint), #0d1e2a 76%) !important;
+    box-shadow: inset 3px 0 var(--podium-accent) !important;
+    transform: none;
+    filter: none;
+  }
+  .standing-row:is(.standing-podium-gold,.standing-podium-silver,.standing-podium-bronze) > .standing-rank,
+  .public-standing-row:is(.public-standing-podium-gold,.public-standing-podium-silver,.public-standing-podium-bronze) > .public-standing-rank {
+    color: var(--podium-accent);
+    background: var(--podium-tint);
+  }
+  .standing-row:is(.standing-podium-gold,.standing-podium-silver,.standing-podium-bronze) .standing-copy strong { color: #f0f6fb; }
+  .standing-row:is(.standing-podium-gold,.standing-podium-silver,.standing-podium-bronze) .standing-copy strong.current-user { color: var(--green); }
+  .standing-row:is(.standing-podium-gold,.standing-podium-silver,.standing-podium-bronze) .standing-copy strong.round-leader { color: var(--podium-accent); }
+  .standing-row:is(.standing-podium-gold,.standing-podium-silver,.standing-podium-bronze) .standing-copy .standing-record { color: #b7c6d4; }
+  .standing-row:is(.standing-podium-gold,.standing-podium-silver,.standing-podium-bronze) .standing-prize strong { color: #8debac; }
+  .standing-row:is(.standing-podium-gold,.standing-podium-silver,.standing-podium-bronze) > .standing-points { border-color: #275d44; background: #10271e; color: #8be9aa; }
+  .standing-row:is(.standing-podium-gold,.standing-podium-silver,.standing-podium-bronze) > .standing-points small { color: #a2cdb2; }
+  .standing-row:is(.standing-podium-gold,.standing-podium-silver,.standing-podium-bronze) > .compare-button { color: #dce8f1; }
+  .standing-row:is(.standing-podium-gold,.standing-podium-silver,.standing-podium-bronze) > .compare-button.selected,
+  .standing-row:is(.standing-podium-gold,.standing-podium-silver,.standing-podium-bronze) > .compare-button:hover { color: var(--cyan); }
+
+  /* As janelas abertas pela classificação também mantêm nomes completos. */
+  .standings-heading h2, .competition-standings .panel-heading h2,
+  .standings-heading .subtle, .competition-standings .panel-heading .subtle,
+  .player-profile-header h2, .player-profile-header > span {
+    min-width: 0;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+  }
+  .compare-player > span, .compare-player > small, .compare-pick-row > span {
+    min-width: 0;
+    overflow: visible;
+    text-overflow: clip;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    line-height: 1.4;
+  }
+}
+@media (max-width: 360px) {
+  .standings-list { padding: 8px; gap: 8px; }
+  .standings-list .standing-row,
+  .history-round-standings .standing-row,
+  .public-standing-list .public-standing-row { padding: 9px; gap: 7px 5px; }
+  .standing-row .standing-copy strong,
+  .public-standing-row .public-standing-info > strong { font-size: 13px; }
+  .standing-record .standing-record-stat { padding: 3px 5px; }
+}
+@media (min-width: 801px) {
+  .public-standing-info > .standing-details { display: contents; }
+}
+@media (max-width: 800px) {
+  .player-profile-dialog[open], .compare-dialog[open] {
+    display: flex;
+    flex-direction: column;
+    max-height: 90vh;
+    max-height: min(90vh, 90dvh);
+  }
+  .player-profile-header, .compare-dialog-header { flex: 0 0 auto; }
+  .player-profile-body, .compare-dialog-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    max-height: none;
+    overflow-y: auto;
+  }
+}
