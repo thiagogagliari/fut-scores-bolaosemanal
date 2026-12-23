@@ -190,7 +190,7 @@ function renderCompetitionJoinPanel() {
   </section>`;
 }
 
-async function selectPoolRound(roundId) {
+async function selectPoolRound(roundId, openPicks = false) {
   const previousRoundId = state.selectedPoolRoundId;
   state.selectedPoolRoundId = roundId;
   try {
@@ -205,6 +205,10 @@ async function selectPoolRound(roundId) {
     state.selectedStandingRound = null;
     state.selectedMember = null;
     state.compareOpen = false;
+    if (openPicks) {
+      state.tab = "picks";
+      state.poolSection = "picks";
+    }
     renderApp();
   } catch (error) {
     if (state.selectedPoolRoundId !== roundId) return;
@@ -1505,10 +1509,87 @@ function renderStandings() {
   return `${generalPanel}${roundPanel}`;
 }
 
+// Contagem de pendências atuais, não de mensagens "não lidas".
+function getParticipantNotices() {
+  const data = state.data || {};
+  const summary = data.noticeSummary || {};
+  const rounds = Array.isArray(summary.rounds) ? summary.rounds : [];
+  const entries = (data.availableCompetitions || []).filter(competition =>
+    competition.status === "requested" && competition.entryOpen);
+  const deposits = Number(summary.pendingDepositCount || 0);
+  const reserved = Number(data.walletReservedCents || 0);
+  const activity = Array.isArray(data.walletActivity) ? data.walletActivity : [];
+  const count = rounds.length + entries.length + deposits + (reserved > 0 ? 1 : 0);
+  return { rounds, entries, deposits, reserved, activity, count, available: Boolean(data.noticeSummary) };
+}
+
+function renderNoticeBadge(count) {
+  return count > 0
+    ? `<span class="notice-badge" aria-hidden="true">${count > 99 ? "99+" : count}</span>`
+    : "";
+}
+
+function formatNoticeDate(value) {
+  if (!value) return "";
+  // Os registros legados do SQLite não têm sufixo de fuso, mas são UTC.
+  const normalized = String(value).trim().replace(" ", "T").replace(/(T.*[+-]\d{2})$/, "$1:00");
+  const date = new Date(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/.test(normalized) ? normalized + "Z" : normalized);
+  return Number.isNaN(date.getTime()) ? "" : date.toLocaleString("pt-BR", {
+    day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit", timeZone: "America/Sao_Paulo",
+  });
+}
+
+function renderParticipantNotices() {
+  const notices = getParticipantNotices();
+  const roundCards = notices.rounds.map(round => {
+    const title = [round.competitionName, round.competitionSeason, round.name].filter(Boolean).join(" · ");
+    const next = formatNoticeDate(round.nextAt);
+    const nextMatch = round.nextMatch;
+    const missing = Number(round.missingPickCount || 0);
+    return `<article class="notice-card notice-round">
+      <div class="notice-card-copy">
+        <h3>${escapeText(title)}</h3>
+        <div class="notice-tags">
+          ${missing > 0 ? `<span>${missing} ${missing === 1 ? "palpite pendente" : "palpites pendentes"}</span>` : ""}
+          ${round.boostPending ? "<span>Bônus 2× não escolhido</span>" : ""}
+          ${round.paymentPending ? "<span>Inscrição não confirmada</span>" : ""}
+        </div>
+        ${round.paymentPending && next ? `<p>Prazo da inscrição: ${escapeText(next)}</p>`
+          : nextMatch ? `<p>Próximo jogo sem palpite: <strong>${escapeText(nextMatch.home)} × ${escapeText(nextMatch.away)}</strong>${next ? ` · ${escapeText(next)}` : ""}</p>`
+          : next ? `<p>Próximo jogo: ${escapeText(next)}</p>` : ""}
+      </div>
+      <button type="button" class="member-action notice-action" data-open-pool-round="${Number(round.roundId)}">${round.paymentPending ? "Ver rodada" : "Ver palpites"}</button>
+    </article>`;
+  }).join("");
+  const entryCards = notices.entries.map(competition => `<article class="notice-card">
+    <div class="notice-card-copy"><h3>${escapeText(competition.name)} · ${escapeText(competition.season)}</h3><div class="notice-tags"><span>Inscrição em análise</span></div><p>Aguarde a confirmação da administração.</p></div>
+    <button type="button" class="member-action notice-action" data-tab="boloes">Ver bolões</button>
+  </article>`).join("");
+  const financeCards = `${notices.deposits > 0 ? `<article class="notice-card"><div class="notice-card-copy"><h3>${notices.deposits} ${notices.deposits === 1 ? "depósito Pix em análise" : "depósitos Pix em análise"}</h3><p>Aguardando a conferência da administração.</p></div><button type="button" class="member-action notice-action" data-tab="wallet">Ver carteira</button></article>` : ""}
+  ${notices.reserved > 0 ? `<article class="notice-card"><div class="notice-card-copy"><h3>Saque Pix em andamento</h3><p>${formatCurrency(notices.reserved)} reservados até a conclusão do pedido.</p></div><button type="button" class="member-action notice-action" data-tab="wallet">Ver carteira</button></article>` : ""}`;
+  const history = notices.activity.map(item => {
+    const date = formatNoticeDate(item.createdAt);
+    return `<li class="notice-history-row"><span class="notice-history-dot" aria-hidden="true"></span><div><strong>${escapeText(item.message)}</strong>${date ? `<small>${escapeText(date)}</small>` : ""}</div></li>`;
+  }).join("");
+  return `<section class="account-notices" aria-label="Central de avisos">
+    <div class="account-section-title"><div><h2>Central de avisos</h2><p class="subtle notice-intro">Palpites dos próximos 7 dias, inscrições e movimentações da sua carteira.</p></div><button class="member-action" type="button" data-notices-refresh>Atualizar</button></div>
+    <section class="panel notice-section"><div class="panel-heading"><h2>Palpites e inscrições</h2></div>
+      <div class="notice-list">${roundCards || (notices.available ? '<p class="empty-note">Nenhuma pendência de palpites nos próximos 7 dias.</p>' : '<p class="empty-note">Aguardando atualização dos avisos.</p>')}${entryCards}</div>
+    </section>
+    <section class="panel notice-section"><div class="panel-heading"><h2>Solicitações financeiras</h2></div>
+      <div class="notice-list">${financeCards.trim() || '<p class="empty-note">Nenhuma solicitação financeira pendente.</p>'}</div>
+    </section>
+    <section class="panel notice-section"><div class="panel-heading"><h2>Últimas atualizações da carteira</h2><button class="member-action" type="button" data-tab="wallet">Abrir carteira</button></div>
+      ${history ? `<ul class="notice-history">${history}</ul>` : '<p class="empty-note">Nenhuma atualização financeira recente.</p>'}
+    </section>
+  </section>`;
+}
+
 function renderAccountNavigation(section = state.accountSection) {
-  const items = [["overview", "Visão geral"], ["wallet", "Carteira"], ["pools", "Meus bolões"], ["profile", "Meu perfil"]];
+  const items = [["overview", "Visão geral"], ["notices", "Avisos"], ["wallet", "Carteira"], ["pools", "Meus bolões"], ["profile", "Meu perfil"]];
+  const count = getParticipantNotices().count;
   return `<nav class="account-tabs" aria-label="Minha conta">${items.map(([key, label]) =>
-    `<button type="button" data-account-section="${key}" class="${section === key ? "active" : ""}" ${section === key ? 'aria-current="page"' : ""}>${label}</button>`
+    `<button type="button" data-account-section="${key}" class="${section === key ? "active" : ""}" ${key === "notices" ? ` aria-label="Avisos${count ? ` · ${count} pendentes` : ""}"` : ""} ${section === key ? 'aria-current="page"' : ""}>${label}${key === "notices" ? renderNoticeBadge(count) : ""}</button>`
   ).join("")}</nav>`;
 }
 
@@ -1556,7 +1637,9 @@ function renderAccount() {
   const filtered = pools.filter(pool => filter === "all" || pool.status === filter);
   const active = pools.filter(pool => pool.status === "active");
   const cards = (items) => `<div class="account-pool-grid">${items.length ? items.map(renderAccountPoolCard).join("") : '<p class="empty-note">Nenhuma participação nesta lista.</p>'}</div>`;
-  const overview = `<section class="account-metrics-section"><div class="account-section-title"><h2>Meu desempenho</h2><button class="member-action" type="button" data-account-refresh>Atualizar</button></div>
+  const noticeCount = getParticipantNotices().count;
+  const overview = `<button class="account-notices-shortcut" type="button" data-account-section="notices"><span class="notice-shortcut-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></svg></span><span><strong>Central de avisos</strong><small>${noticeCount ? `${noticeCount} ${noticeCount === 1 ? "pendência atual" : "pendências atuais"}` : "Consulte seus avisos e atualizações"}</small></span><span class="notice-shortcut-arrow" aria-hidden="true">›</span></button>
+    <section class="account-metrics-section"><div class="account-section-title"><h2>Meu desempenho</h2><button class="member-action" type="button" data-account-refresh>Atualizar</button></div>
       <div class="account-metrics">${metrics.map(([label, value]) => `<article class="account-metric"><span>${label}</span><strong>${value}</strong></article>`).join("")}</div>
       <p class="subtle">Pontuação e acertos das participações elegíveis; títulos apenas de bolões encerrados. Premiações efetivamente registradas.</p>
     </section>
@@ -1568,7 +1651,7 @@ function renderAccount() {
       <div class="account-balance"><span>Saldo disponível</span><strong>${formatCurrency(balance)}</strong><button type="button" class="save-button" data-tab="wallet">Abrir carteira</button></div>
     </div>
     ${renderAccountNavigation(section)}
-    ${section === "profile" ? profile : !account ? '<p class="empty-note">Não foi possível carregar seu painel. <button type="button" class="member-action" data-account-refresh>Tentar novamente</button></p>' : section === "pools" ? poolSection : overview}
+    ${section === "profile" ? profile : section === "notices" ? renderParticipantNotices() : !account ? '<p class="empty-note">Não foi possível carregar seu painel. <button type="button" class="member-action" data-account-refresh>Tentar novamente</button></p>' : section === "pools" ? poolSection : overview}
   </section>`;
 }
 
@@ -2314,6 +2397,7 @@ function renderApp() {
   ];
   const mobileNavLabels = { picks: "Palpites", boloes: "Bolões", ranking: "Ranking", history: "Histórico", account: "Conta", wallet: "Carteira", admin: "Admin" };
   const highlightedNav = !isAdmin && activeNav === "wallet" ? "account" : activeNav;
+  const noticeCount = isAdmin ? 0 : getParticipantNotices().count;
   const headerWalletBalance = Number(
     state.data?.walletBalanceCents ?? state.walletData?.balanceCents ?? 0,
   );
@@ -2321,8 +2405,8 @@ function renderApp() {
     <header class="app-header">
       <a class="brand" href="/">FUT<span>//</span>SCORES</a>
       <nav class="app-nav" aria-label="Navegação principal">
-        ${navItems.map(([tab, icon, label]) => `<button data-tab="${tab}" class="${highlightedNav === tab ? "active" : ""}" aria-label="${label}" title="${label}" ${highlightedNav === tab ? 'aria-current="page"' : ""}>
-          <span class="nav-icon" aria-hidden="true">${icon}</span><span class="nav-label">${label}</span><span class="nav-label-mobile" aria-hidden="true">${mobileNavLabels[tab] || label}</span>
+        ${navItems.map(([tab, icon, label]) => `<button data-tab="${tab}" class="${highlightedNav === tab ? "active" : ""}" aria-label="${label}${tab === "account" && noticeCount ? ` · ${noticeCount} avisos pendentes` : ""}" title="${label}" ${highlightedNav === tab ? 'aria-current="page"' : ""}>
+          <span class="nav-icon" aria-hidden="true">${icon}</span><span class="nav-label">${label}</span><span class="nav-label-mobile" aria-hidden="true">${mobileNavLabels[tab] || label}</span>${tab === "account" ? renderNoticeBadge(noticeCount) : ""}
         </button>`).join("")}
       </nav>
       <div class="header-user">
@@ -2350,7 +2434,7 @@ function renderApp() {
     const section = button.dataset.accountSection;
     if (section === "wallet") return void selectTab("wallet");
     state.accountSection = section;
-    if (state.tab === "account" && state.accountData) renderApp();
+    if (state.tab === "account" && (state.accountData || section === "notices")) renderApp();
     else void selectTab("account");
   }));
   app.querySelectorAll("[data-account-pool-filter]").forEach(button => button.addEventListener("click", () => {
@@ -2358,6 +2442,12 @@ function renderApp() {
     renderApp();
   }));
   app.querySelector("[data-account-refresh]")?.addEventListener("click", () => void selectTab("account"));
+  app.querySelector("[data-notices-refresh]")?.addEventListener("click", async (event) => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    try { await syncUserState(); }
+    finally { button.disabled = false; }
+  });
   app.querySelectorAll("[data-history-round]").forEach((button) => button.addEventListener("click", () => {
     state.selectedHistory = Number(button.dataset.historyRound);
     renderApp();
@@ -2395,9 +2485,7 @@ function renderApp() {
     replacement?.setSelectionRange(cursor, cursor);
   });
   app.querySelectorAll("[data-open-pool-round]").forEach((button) => button.addEventListener("click", () => {
-    void selectPoolRound(Number(button.dataset.openPoolRound));
-    state.tab = "picks";
-    state.poolSection = "picks";
+    void selectPoolRound(Number(button.dataset.openPoolRound), true);
   }));
   app.querySelectorAll("[data-logged-pool-detail]").forEach((button) => button.addEventListener("click", async () => {
     const [kind, id] = button.dataset.loggedPoolDetail.split(":");
@@ -2593,6 +2681,10 @@ function renderApp() {
 }
 
 async function selectTab(tab) {
+  if (tab === "account" && state.tab === "picks" && hasUnsubmittedPicks()) {
+    toast("Conclua os placares e aguarde a confirmação de salvamento antes de abrir sua conta.");
+    return;
+  }
   if (tab === "admin" && state.user.role !== "admin") return;
   if ((tab === "picks" || tab === "account") && state.user.role === "admin") return;
   if (tab !== "ranking") state.compareOpen = false;

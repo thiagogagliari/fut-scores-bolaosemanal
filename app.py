@@ -2381,6 +2381,100 @@ def make_account_overview(db: Any, user_id: int) -> dict[str, object]:
     }
 
 
+def make_player_notice_summary(
+    db: Any,
+    user_id: int,
+    available_rounds: list,
+    picks_by_match: dict,
+    now: datetime,
+) -> dict[str, object]:
+    """Read-only pending tasks, grouped by eligible/started participation and round.
+
+    Limit the horizon to seven days to avoid showing every future season round
+    at once. Reuse the existing availability/eligibility and saved-pick data.
+    No calls to the live-score provider and no additional HTTP polling.
+    """
+    available_ids = {row["id"] for row in available_rounds if row["status"] == "active"}
+    grouped = {}
+    if available_ids:
+        for row in db.execute(
+            """
+            SELECT r.id AS round_id, r.name AS round_name, r.competition_id,
+                   r.competition_round_number, r.scoring_version,
+                   c.name AS competition_name, c.season AS competition_season,
+                   m.id AS match_id, m.starts_at, m.home_team, m.away_team,
+                   m.home_result, m.away_result,
+                   pay.paid AS weekly_paid, pay.paid_at AS weekly_paid_at,
+                   b.match_id AS boost_match_id
+            FROM matches m JOIN rounds r ON r.id = m.round_id
+            LEFT JOIN competitions c ON c.id = r.competition_id
+            LEFT JOIN competition_participants cp
+              ON cp.competition_id = r.competition_id AND cp.user_id = ?
+            LEFT JOIN payments pay ON pay.round_id = r.id AND pay.user_id = ?
+            LEFT JOIN round_boosters b ON b.round_id = r.id AND b.user_id = ?
+            WHERE r.status = 'active' AND m.cancelled = FALSE
+              AND (r.competition_id IS NULL OR (c.status = 'active' AND cp.paid = 1))
+            """,
+            (user_id, user_id, user_id),
+        ):
+            if row["round_id"] in available_ids:
+                grouped.setdefault(row["round_id"], []).append(row)
+    horizon = now + timedelta(days=7)
+    notices = []
+    for round_id, matches in grouped.items():
+        matches.sort(key=lambda row: (datetime_utc_sort_key(row["starts_at"]), row["match_id"]))
+        first = matches[0]
+        deadline = first["starts_at"]
+        # Season rounds are in available_rounds only for eligible members.
+        eligible = first["competition_id"] is not None or payment_is_eligible(
+            bool(first["weekly_paid"]), first["weekly_paid_at"], deadline
+        )
+        has_picks = any(match["match_id"] in picks_by_match for match in matches)
+        payment_pending = (
+            first["competition_id"] is None and not eligible and has_picks
+            and now < datetime_utc_sort_key(deadline) <= horizon
+        )
+        if not eligible and not payment_pending:
+            continue
+        upcoming = [
+            match for match in matches
+            if now < datetime_utc_sort_key(match["starts_at"]) <= horizon
+            and (match["home_result"] is None or match["away_result"] is None)
+        ]
+        missing = [
+            match for match in upcoming if match["match_id"] not in picks_by_match
+        ] if eligible else []
+        boost_pending = bool(
+            eligible and upcoming and first["scoring_version"] >= CURRENT_SCORING_VERSION
+            and first["boost_match_id"] is None
+        )
+        if not (missing or boost_pending or payment_pending):
+            continue
+        next_match = missing[0] if missing else upcoming[0] if upcoming else first
+        notices.append({
+            "roundId": round_id,
+            "name": first["round_name"],
+            "competitionName": first["competition_name"],
+            "competitionSeason": first["competition_season"],
+            "roundNumber": first["competition_round_number"],
+            "missingPickCount": len(missing),
+            "boostPending": boost_pending,
+            "paymentPending": payment_pending,
+            "nextAt": deadline if payment_pending else next_match["starts_at"],
+            "nextMatch": {
+                "home": next_match["home_team"],
+                "away": next_match["away_team"],
+                "startsAt": next_match["starts_at"],
+            } if missing else None,
+        })
+    notices.sort(key=lambda item: (datetime_utc_sort_key(item["nextAt"]), item["roundId"]))
+    pending_deposits = db.execute(
+        "SELECT COUNT(*) AS total FROM wallet_deposits WHERE user_id = ? AND status = 'pending'",
+        (user_id,),
+    ).fetchone()["total"]
+    return {"rounds": notices, "pendingDepositCount": int(pending_deposits)}
+
+
 def make_state(
     user_id: int,
     requested_round_id: int | None = None,
@@ -3221,6 +3315,9 @@ def make_state(
             "walletBalanceCents": user_wallet_balance_cents,
             "walletReservedCents": wallet_reserved_cents(db, user_id),
             "walletActivity": wallet_activity(db, user_id),
+            "noticeSummary": make_player_notice_summary(
+                db, user_id, available_round_rows, picks_by_match, now
+            ) if user["role"] == "player" else {"rounds": [], "pendingDepositCount": 0},
             "notifications": notifications[:10],
             "finishedRound": finished_round_summary,
             "round": {
