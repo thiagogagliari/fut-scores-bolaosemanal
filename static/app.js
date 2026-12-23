@@ -396,11 +396,16 @@ function renderPublicDetail() {
     : matches.filter((match) => String(match.roundNumber || 1) === String(state.publicDetailRound));
   const matchCards = visibleMatches.map((match) => {
     const hasResult = match.homeResult !== null && match.homeResult !== undefined && match.awayResult !== null && match.awayResult !== undefined;
-    const score = match.cancelled ? "Anulado" : hasResult ? `${match.homeResult} × ${match.awayResult}` : "Aguardando jogo";
+    const countdown = !match.cancelled && !hasResult && detail.status !== "finished" && match.roundStatus !== "finished"
+      ? getMatchCountdown(match.startsAt, Date.now(), "Jogo começa em") : null;
+    const score = match.cancelled ? "Anulado" : hasResult ? `${match.homeResult} × ${match.awayResult}` : "Aguardando resultado";
+    const scoreMarkup = countdown && !countdown.closed
+      ? `<span class="match-countdown public-match-countdown" data-match-countdown data-countdown-mode="kickoff" data-countdown-deadline="${escapeText(match.startsAt)}">${escapeText(countdown.label)}</span>`
+      : `<strong class="${match.cancelled || hasResult ? "round-result-final-score" : "public-match-pending"}">${escapeText(score)}</strong>`;
     return `<article class="round-result-match public-detail-match">
       <div class="round-result-match-title"><div class="round-result-teams">
         <span class="round-result-team">${match.homeCrestUrl && /^https?:\/\//i.test(match.homeCrestUrl) ? `<img class="team-crest round-result-crest" src="${escapeText(match.homeCrestUrl)}" alt="Escudo do ${escapeText(match.home)}" loading="lazy" referrerpolicy="no-referrer" onerror="this.replaceWith(document.createTextNode('⚽'))">` : teamCrest(match.home, "round-result-crest")}<strong>${escapeText(match.home)}</strong></span>
-        <strong class="round-result-final-score">${escapeText(score)}</strong>
+        ${scoreMarkup}
         <span class="round-result-team">${match.awayCrestUrl && /^https?:\/\//i.test(match.awayCrestUrl) ? `<img class="team-crest round-result-crest" src="${escapeText(match.awayCrestUrl)}" alt="Escudo do ${escapeText(match.away)}" loading="lazy" referrerpolicy="no-referrer" onerror="this.replaceWith(document.createTextNode('⚽'))">` : teamCrest(match.away, "round-result-crest")}<strong>${escapeText(match.away)}</strong></span>
       </div></div>
       <small class="round-result-match-meta">${escapeText(formatKickoff(match.startsAt))}${match.tournament ? ` · ${escapeText(match.tournament)}` : ""}${match.roundName ? ` · ${escapeText(match.roundName)}` : ""}</small>
@@ -432,6 +437,7 @@ function renderPublicDetail() {
   app.querySelectorAll("[data-public-auth]").forEach((button) => button.addEventListener("click", () => { state.register = button.dataset.publicAuth === "register"; state.authVisible = true; renderAuth(); }));
   app.querySelectorAll("[data-public-detail-tab]").forEach((button) => button.addEventListener("click", () => { state.publicDetailTab = button.dataset.publicDetailTab; renderPublicDetail(); }));
   app.querySelector("#public-round-select")?.addEventListener("change", (event) => { state.publicDetailRound = event.target.value; renderPublicDetail(); });
+  startMatchClockTimer(false);
 }
 
 function renderAuth() {
@@ -912,10 +918,13 @@ function getMatchClock(startsAt, now = Date.now()) {
   };
 }
 
-function getMatchCountdown(deadline, now = Date.now()) {
+function getMatchCountdown(deadline, now = Date.now(), prefix = "Palpites fecham em") {
   const deadlineTime = Date.parse(deadline);
   if (!Number.isFinite(deadlineTime)) return null;
-  const remainingSeconds = Math.floor((deadlineTime - now) / 1_000);
+  // Preserve o contador dos palpites; o contador do jogo termina exatamente no início.
+  const remainingSeconds = prefix === "Jogo começa em"
+    ? Math.ceil((deadlineTime - now) / 1_000)
+    : Math.floor((deadlineTime - now) / 1_000);
   if (remainingSeconds <= 0) return { label: "", closed: true };
 
   const days = Math.floor(remainingSeconds / 86_400);
@@ -927,7 +936,7 @@ function getMatchCountdown(deadline, now = Date.now()) {
   if (days || hours) parts.push(`${hours}h`);
   if (days || hours || minutes) parts.push(`${minutes}min`);
   parts.push(`${seconds}s`);
-  return { label: `Palpites fecham em ${parts.join(" ")}`, closed: false };
+  return { label: `${prefix} ${parts.join(" ")}`, closed: false };
 }
 
 function updateMatchClocks() {
@@ -939,13 +948,23 @@ function updateMatchClocks() {
     clock.classList.toggle("live", !matchClock.halftime);
   });
   app.querySelectorAll("[data-match-countdown]").forEach((countdown) => {
-    const timeLeft = getMatchCountdown(countdown.dataset.countdownDeadline);
+    const isKickoff = countdown.dataset.countdownMode === "kickoff";
+    const timeLeft = getMatchCountdown(countdown.dataset.countdownDeadline, Date.now(),
+      isKickoff ? "Jogo começa em" : "Palpites fecham em");
+    if (isKickoff && (!timeLeft || timeLeft.closed)) {
+      countdown.textContent = "Aguardando resultado";
+      countdown.classList.remove("match-countdown", "public-match-countdown");
+      countdown.classList.add("public-match-pending");
+      countdown.removeAttribute("data-match-countdown");
+      return;
+    }
     if (!timeLeft) return;
     countdown.hidden = timeLeft.closed;
     if (timeLeft.closed) return;
     countdown.textContent = timeLeft.label;
     countdown.classList.remove("closed");
   });
+  if (!app.querySelector("[data-match-clock], [data-match-countdown]")) stopMatchClockTimer();
 }
 
 function renderPointBreakdown(breakdown) {
@@ -960,13 +979,13 @@ function stopMatchClockTimer() {
   matchClockTimer = null;
 }
 
-function startMatchClockTimer() {
+function startMatchClockTimer(syncLiveScores = true) {
   stopMatchClockTimer();
   updateMatchClocks();
   if (app.querySelector("[data-match-clock], [data-match-countdown]")) {
     matchClockTimer = window.setInterval(updateMatchClocks, 1_000);
   }
-  startLiveScoreSync();
+  if (syncLiveScores) startLiveScoreSync();
 }
 
 function renderRoundWinnerCard(winner, matches) {
