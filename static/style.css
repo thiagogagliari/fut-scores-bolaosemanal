@@ -2456,14 +2456,20 @@ a { color: inherit; text-decoration: none; }
   .ranking-content .standings-heading { grid-template-columns: minmax(0, 1fr); }
 }
 
-/* Palpites: escudos com área real de 35 × 35 px em todas as telas. */
+/* Palpites: escudos de 60 px no desktop e 35 px em telas menores. */
 .match-list .match-row .team-badge {
-  width: 35px;
-  height: 35px;
+  width: 60px;
+  height: 60px;
 }
 .match-list .match-row .team-badge .team-logo {
   inset: 0;
-  width: 35px;
-  height: 35px;
+  width: 100%;
+  height: 100%;
   object-fit: contain;
+}
+@media (max-width: 800px) {
+  .match-list .match-row .team-badge {
+    width: 35px;
+    height: 35px;
+  }
 }
