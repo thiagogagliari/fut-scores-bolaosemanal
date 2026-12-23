@@ -8,6 +8,12 @@ let liveScoreTimer = null;
 let liveScoreSyncInProgress = false;
 const pickSaveJobs = new Map();
 const shownMatchReminderIds = new Set();
+const shownWalletActivityIds = new Set();
+function observeWalletActivity(events = [], silent = false) {
+  const unseen = events.filter(item => !shownWalletActivityIds.has(item.id));
+  events.forEach(item => shownWalletActivityIds.add(item.id));
+  if (!silent && unseen.length) toast(unseen.slice(0, 4).map(item => item.message).join(" · "));
+}
 
 document.addEventListener("load", (event) => {
   if (event.target.matches?.("[data-team-logo]")) {
@@ -507,6 +513,10 @@ async function submitAuth(event) {
     state.user = result.user;
     state.register = false;
     state.data = await fetchUserState();
+    shownWalletActivityIds.clear();
+    observeWalletActivity(state.data.walletActivity || [], true);
+    state.withdrawalRequestKey = null;
+    state.withdrawalSubmitting = false;
     if (state.user.role === "admin") {
       state.adminData = await api("/api/admin");
       state.tab = "admin";
@@ -1406,6 +1416,79 @@ function renderAccount() {
   </section>`;
 }
 
+function withdrawalStatusLabel(status) {
+  return { pending: "Em análise", processing: "Em processamento", approved: "Pago", rejected: "Recusado" }[status] || "Indisponível";
+}
+
+function renderWithdrawalPanel(wallet) {
+  if (state.user.role !== "player") return "";
+  const withdrawals = wallet.withdrawals || [];
+  const pending = withdrawals.find(item => ["pending", "processing"].includes(item.status));
+  const available = Number(wallet.balanceCents || 0);
+  return `<section class="panel wallet-withdrawal-panel">
+    <div class="panel-heading"><div><h2>Sacar via Pix</h2><span class="subtle">Informe uma chave Pix de sua titularidade. O valor é reservado até a análise do administrador.</span></div></div>
+    ${pending ? `<div class="withdrawal-notice"><strong>Saque #${pending.id} · ${withdrawalStatusLabel(pending.status)}</strong><span>${formatCurrency(pending.amountCents)} reservados. Aguarde a conclusão deste pedido antes de solicitar outro.</span></div>` :
+      available >= 100 ? `<form class="wallet-withdrawal-form" id="wallet-withdrawal-form">
+        <label>Valor do saque (R$)<input name="amount" type="number" min="1" max="${Math.min(1000000,available/100).toFixed(2)}" step="0.01" required placeholder="Ex.: 20,00"></label>
+        <label>Chave Pix de recebimento<input name="pixKey" minlength="3" maxlength="140" autocomplete="off" value="${escapeText(state.data?.user?.pixKey || "")}" required placeholder="CPF, e-mail, telefone ou chave aleatória"></label>
+        <label class="withdrawal-check"><input type="checkbox" name="confirmOwnership" required> Confirmo que a chave está em meu nome e que o valor ficará indisponível até a decisão.</label>
+        <button type="submit" class="save-button" ${state.withdrawalSubmitting ? "disabled" : ""}>Solicitar saque</button>
+      </form>` : '<p class="empty-note">Saldo insuficiente para solicitar o saque mínimo de R$ 1,00.</p>'}
+    <div class="wallet-withdrawal-history"><h3>Histórico de saques</h3>
+      ${withdrawals.length ? withdrawals.map(item => `<article class="wallet-withdrawal-row"><div><strong>Saque #${item.id} · ${formatCurrency(item.amountCents)}</strong>
+        <small>Solicitado em ${new Date(item.createdAt).toLocaleString("pt-BR")}</small>
+        ${item.reviewedAt ? `<small>Concluído em ${new Date(item.reviewedAt).toLocaleString("pt-BR")}</small>` : ""}
+        ${item.paymentReference ? `<small>Comprovante: ${escapeText(item.paymentReference)}</small>` : ""}
+        ${item.adminNote ? `<small>Observação: ${escapeText(item.adminNote)}</small>` : ""}
+      </div><b class="wallet-status ${item.status}">${withdrawalStatusLabel(item.status)}</b></article>`).join("") : '<p class="empty-note">Nenhum saque solicitado.</p>'}
+    </div>
+  </section>`;
+}
+
+function renderAdminWithdrawals() {
+  const withdrawals = state.adminData.walletWithdrawals || [];
+  const open = withdrawals.filter(item => ["pending", "processing"].includes(item.status));
+  const closed = withdrawals.filter(item => ["approved", "rejected"].includes(item.status));
+  const renderRow = item => {
+    const processing = item.status === "processing";
+    const canReview = item.status === "pending" || (processing && Number(item.reviewedBy) === Number(state.user.id));
+    return `<article class="admin-withdrawal-card">
+      <div class="admin-withdrawal-heading"><div><strong>#${item.id} · ${escapeText(item.name)}</strong><small>${escapeText(item.email)} · ${new Date(item.createdAt).toLocaleString("pt-BR")}</small></div><div><strong class="wallet-positive">${formatCurrency(item.amountCents)}</strong><span class="wallet-status ${item.status}">${withdrawalStatusLabel(item.status)}</span></div></div>
+      ${processing && canReview ? `<div class="admin-withdrawal-key"><span>Chave Pix (confira o titular no banco)</span><strong>${escapeText(item.pixKey)}</strong><button class="member-action" type="button" data-copy-pix="${escapeText(item.pixKey)}">Copiar chave</button></div>` : ""}
+      ${item.status === "pending" ? `<button type="button" class="save-button" data-withdrawal-claim="${item.id}">Assumir processamento</button>` : ""}
+      ${processing && !canReview ? '<p class="withdrawal-notice">Outro administrador assumiu o pagamento.</p>' : ""}
+      ${processing && canReview ? `<form class="admin-withdrawal-form" data-withdrawal-approve-form="${item.id}">
+        <p class="subtle">Realize o Pix pelo banco somente após conferir valor e titular. Se o Pix já foi realizado, não transfira novamente: apenas informe o comprovante.</p>
+        <label>Identificador do comprovante Pix<input name="paymentReference" required minlength="8" maxlength="100" placeholder="Ex.: identificador E2E"></label>
+        <label class="withdrawal-check"><input type="checkbox" name="confirmedPaid" required> Confirmo que o Pix foi efetivamente enviado e conferido.</label>
+        <button class="save-button" type="submit">Confirmar pagamento realizado</button>
+      </form>` : ""}
+      ${canReview ? `<details class="admin-withdrawal-reject"><summary>Recusar saque e liberar saldo</summary><form class="admin-withdrawal-form" data-withdrawal-reject-form="${item.id}">
+        <label>Motivo da recusa<input name="note" required maxlength="300" placeholder="Ex.: chave Pix não pertence ao participante"></label>
+        <label class="withdrawal-check"><input type="checkbox" name="confirmedNotPaid" required> Confirmo que nenhum Pix foi enviado.</label>
+        <button class="delete-button" type="submit">Recusar e devolver saldo</button>
+      </form></details>` : ""}
+      ${item.paymentReference ? `<small>Comprovante: ${escapeText(item.paymentReference)}</small>` : ""}
+      ${item.adminNote ? `<small>Motivo: ${escapeText(item.adminNote)}</small>` : ""}
+    </article>`;
+  };
+  return `<section class="panel admin-round-panel wallet-admin-panel admin-withdrawal-panel">
+    <div class="panel-heading"><div><h2>Saques Pix</h2><span class="subtle">Pedidos com saldo reservado. Pagamento manual pelo banco, sem transferência automática.</span></div><button class="member-action" type="button" data-wallet-admin-refresh>Atualizar</button></div>
+    <div class="admin-withdrawal-body"><h3>Pendentes e em processamento (${open.length})</h3>
+      ${open.length ? open.map(renderRow).join("") : '<p class="empty-note">Nenhum saque aguardando processamento.</p>'}
+      <h3>Últimas solicitações concluídas</h3>
+      ${closed.length ? closed.map(item => `<article class="wallet-withdrawal-row"><div><strong>#${item.id} · ${escapeText(item.name)} · ${formatCurrency(item.amountCents)}</strong><small>${new Date(item.reviewedAt || item.createdAt).toLocaleString("pt-BR")}</small>${item.paymentReference ? `<small>Comprovante: ${escapeText(item.paymentReference)}</small>` : ""}${item.adminNote ? `<small>${escapeText(item.adminNote)}</small>` : ""}</div><b class="wallet-status ${item.status}">${withdrawalStatusLabel(item.status)}</b></article>`).join("") : '<p class="empty-note">Nenhum saque concluído.</p>'}
+    </div></section>`;
+}
+
+function renderWalletActivity() {
+  const events = (state.data?.walletActivity || []).slice(0, 5);
+  if (state.user.role !== "player" || !events.length) return "";
+  return `<section class="panel wallet-activity-panel"><div class="panel-heading"><div><h2>Notificações financeiras</h2><span class="subtle">Últimas atualizações da sua carteira.</span></div></div>
+    <ul class="wallet-activity-list">${events.map(item => `<li><span>${escapeText(item.message)}</span>${item.createdAt ? `<small>${new Date(item.createdAt).toLocaleString("pt-BR")}</small>` : ""}</li>`).join("")}</ul>
+  </section>`;
+}
+
 function renderWallet() {
   const wallet = state.walletData || { balanceCents: 0, transactions: [], deposits: [], pix: {} };
   const pix = wallet.pix || {};
@@ -1413,13 +1496,15 @@ function renderWallet() {
   const statusLabel = (status) => status === "approved" ? "Aprovado" : status === "rejected" ? "Recusado" : "Em análise";
   return `<section class="wallet-hero panel">
     <div><p class="eyebrow">Minha conta</p><h1>Minha carteira</h1><span class="subtle">Saldo disponível para utilizar nos bolões.</span></div>
-    <div class="wallet-balance"><span>Saldo disponível</span><strong>${formatCurrency(wallet.balanceCents || 0)}</strong></div>
+    <div class="wallet-balance"><span>Saldo disponível</span><strong>${formatCurrency(wallet.balanceCents || 0)}</strong><small class="wallet-reserve-label">Reservado para saques: ${formatCurrency(wallet.reservedCents || 0)}</small><button class="member-action" type="button" data-wallet-refresh>Atualizar carteira</button></div>
   </section>
   ${state.user.role === "player" ? `<section class="panel wallet-deposit-panel"><div class="panel-heading"><div><h2>Adicionar saldo via Pix</h2><span class="subtle">Após a transferência, a administração confere e libera o crédito na sua carteira.</span></div></div>
     ${pix.pixKey || pix.qrImageData ? `<div class="wallet-pix-details">${pix.qrImageData ? `<img src="${escapeText(pix.qrImageData)}" alt="QR Code Pix para depósito">` : ""}<div>${pix.pixKey ? `<span>Chave Pix</span><strong>${escapeText(pix.pixKey)}</strong><button class="member-action" type="button" data-copy-pix="${escapeText(pix.pixKey)}">Copiar chave Pix</button>` : ""}<small>Confira o valor antes de confirmar a transferência.</small></div></div>
       <form class="wallet-deposit-form" id="wallet-deposit-form"><label>Valor do depósito (R$)<input name="amount" type="number" min="1" max="1000000" step="0.01" required placeholder="Ex.: 25,00"></label><label>Comprovante / identificação da transferência<input name="paymentReference" maxlength="300" placeholder="ID da transação ou nome do pagador"></label><button class="save-button" type="submit">Já fiz o Pix · solicitar crédito</button></form>` : `<p class="empty-note">O administrador ainda não cadastrou a chave ou o QR Code Pix.</p>`}
     ${pending.length ? `<p class="wallet-pending-note">Você tem ${pending.length} solicitação(ões) aguardando conferência.</p>` : ""}
   </section>` : ""}
+  ${renderWithdrawalPanel(wallet)}
+  ${renderWalletActivity()}
   <section class="panel wallet-history-panel"><div class="panel-heading"><div><h2>Movimentações</h2><span class="subtle">Entradas, saídas e créditos registrados na sua carteira.</span></div></div>
     ${wallet.transactions.length ? `<div class="wallet-transaction-list">${wallet.transactions.map((item) => `<article class="wallet-transaction"><span class="wallet-transaction-icon ${item.amountCents >= 0 ? "incoming" : "outgoing"}">${item.amountCents >= 0 ? "+" : "−"}</span><div><strong>${escapeText(item.description)}</strong><small>${new Date(item.createdAt).toLocaleString("pt-BR")}</small></div><b class="${item.amountCents >= 0 ? "wallet-positive" : "wallet-negative"}">${item.amountCents >= 0 ? "+" : "−"}${formatCurrency(Math.abs(item.amountCents))}</b></article>`).join("")}</div>` : `<p class="empty-note">Sua carteira ainda não tem movimentações.</p>`}
   </section>
@@ -1904,6 +1989,7 @@ function renderAdmin() {
     </div>
     ${pixPaymentPanel}
     ${walletPendingPanel}
+    ${renderAdminWithdrawals()}
     ${competitionPanel}
     <section class="panel admin-round-panel">
       <div class="panel-heading"><div><h2>Times e escudos</h2><span class="subtle">${state.teams.length} time(s) disponíveis para o bolão</span><p class="team-logo-note">Cole o endereço direto de uma imagem (PNG, JPG ou SVG) para substituir o escudo com letras.</p></div></div>
@@ -2142,6 +2228,39 @@ function renderApp() {
       toast(`Não foi possível copiar a chave Pix: ${error.message}`, true);
     }
   }));
+  app.querySelector("[data-wallet-refresh]")?.addEventListener("click", () => void selectTab("wallet"));
+  app.querySelector("#wallet-withdrawal-form")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (state.withdrawalSubmitting) return;
+    const form = event.currentTarget;
+    const values = Object.fromEntries(new FormData(form).entries());
+    values.confirmOwnership = form.elements.confirmOwnership.checked;
+    state.withdrawalRequestKey ||= crypto.randomUUID();
+    values.requestKey = state.withdrawalRequestKey;
+    state.withdrawalSubmitting = true;
+    const button = form.querySelector('button[type="submit"]');
+    if (button) button.disabled = true;
+    try {
+      const userId = state.user.id;
+      const result = await api("/api/wallet/withdrawals", {method: "POST", body: JSON.stringify(values)});
+      const wallet = await api("/api/wallet");
+      if (state.user?.id !== userId) return;
+      state.walletData = wallet;
+      state.data.walletBalanceCents = Number(state.walletData.balanceCents || 0);
+      state.data.walletReservedCents = Number(state.walletData.reservedCents || 0);
+      state.withdrawalRequestKey = null;
+      state.withdrawalSubmitting = false;
+      renderApp();
+      toast(result.status === "pending" ? "Saque solicitado. O valor está reservado até a análise." : `Saque #${result.withdrawalId}: ${withdrawalStatusLabel(result.status)}.`);
+    } catch (error) {
+      // Keep the request ID on uncertain network outcomes; retries are idempotent.
+      if (error.status === 400 || error.status === 409) state.withdrawalRequestKey = null;
+      toast(error.message, true);
+    } finally {
+      state.withdrawalSubmitting = false;
+      if (button) button.disabled = false;
+    }
+  });
   app.querySelector("#wallet-deposit-form")?.addEventListener("submit", async (event) => {
     event.preventDefault();
     const values = Object.fromEntries(new FormData(event.currentTarget).entries());
@@ -2248,7 +2367,7 @@ async function selectTab(tab) {
   if (tab !== "ranking") state.compareOpen = false;
   if (tab !== "ranking") state.playerProfileId = null;
   try {
-    if (tab === "admin" && !state.adminData) state.adminData = await api("/api/admin");
+    if (tab === "admin") state.adminData = await api("/api/admin");
     if (tab === "boloes") state.loggedCatalog = await api("/api/public/boloes");
     if (tab === "account") {
       state.accountData = await api("/api/account");
@@ -2432,9 +2551,16 @@ async function syncUserState() {
   stateSyncInProgress = true;
   try {
     const requestedRoundId = state.selectedPoolRoundId;
+    const userId = state.user.id;
     const latest = await fetchUserState(requestedRoundId);
-    if (state.selectedPoolRoundId !== requestedRoundId) return;
+    if (state.selectedPoolRoundId !== requestedRoundId || state.user?.id !== userId) return;
     showMatchReminderNotifications(latest.notifications || [], latest.round.id);
+    observeWalletActivity(latest.walletActivity || []);
+    if (latest.walletBalanceCents !== state.data?.walletBalanceCents ||
+        latest.walletReservedCents !== state.data?.walletReservedCents ||
+        JSON.stringify(latest.walletActivity) !== JSON.stringify(state.data?.walletActivity)) {
+      state.walletNeedsRefresh = true;
+    }
     if (JSON.stringify(latest) !== JSON.stringify(state.data)) {
       state.data = latest;
       state.user = latest.user;
@@ -2443,9 +2569,21 @@ async function syncUserState() {
       state.pendingRender = true;
       updateFeeCard();
     }
-    const editingAccount = ["account", "wallet"].includes(state.tab) &&
-      app.contains(document.activeElement) && document.activeElement?.matches("input, select, textarea");
-    if (state.pendingRender && !state.loggedDetail && !editingAccount && !hasUnsubmittedPicks()) {
+    const editingAccount = state.withdrawalSubmitting || (["account", "wallet"].includes(state.tab) &&
+      app.contains(document.activeElement) && document.activeElement?.matches("input, select, textarea"));
+    if (state.tab === "wallet" && state.walletNeedsRefresh && !editingAccount) {
+      const wallet = await api("/api/wallet");
+      if (state.user?.id === latest.user.id && !state.withdrawalSubmitting) {
+        state.walletData = wallet;
+        state.data.walletBalanceCents = Number(wallet.balanceCents || 0);
+        state.data.walletReservedCents = Number(wallet.reservedCents || 0);
+        state.walletNeedsRefresh = false;
+        state.pendingRender = true;
+      }
+    }
+    const stillEditing = state.withdrawalSubmitting || (["account", "wallet"].includes(state.tab) &&
+      app.contains(document.activeElement) && document.activeElement?.matches("input, select, textarea"));
+    if (state.pendingRender && !state.loggedDetail && !stillEditing && !hasUnsubmittedPicks()) {
       state.pendingRender = false;
       renderApp();
     }
@@ -2497,6 +2635,33 @@ async function refreshAdmin(successMessage) {
 }
 
 function bindAdminEvents() {
+  app.querySelector("[data-wallet-admin-refresh]")?.addEventListener("click", () => void refreshAdmin());
+  for (const button of app.querySelectorAll("[data-withdrawal-claim]")) {
+    button.addEventListener("click", async () => {
+      button.disabled = true;
+      try {
+        await api(`/api/admin/wallet-withdrawals/${button.dataset.withdrawalClaim}/claim`, {method: "POST", body: "{}"});
+        await refreshAdmin("Saque em processamento. Confira a titularidade antes de realizar o Pix.");
+      } catch (error) { toast(error.message, true); button.disabled = false; }
+    });
+  }
+  for (const form of app.querySelectorAll("[data-withdrawal-approve-form], [data-withdrawal-reject-form]")) {
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const approve = form.hasAttribute("data-withdrawal-approve-form");
+      const id = form.dataset.withdrawalApproveForm || form.dataset.withdrawalRejectForm;
+      const values = Object.fromEntries(new FormData(form).entries());
+      if (approve) values.confirmedPaid = form.elements.confirmedPaid.checked;
+      else values.confirmedNotPaid = form.elements.confirmedNotPaid.checked;
+      const button = form.querySelector('button[type="submit"]');
+      if (button.disabled) return;
+      button.disabled = true;
+      try {
+        await api(`/api/admin/wallet-withdrawals/${id}/${approve ? "approve" : "reject"}`, {method: "POST", body: JSON.stringify(values)});
+        await refreshAdmin(approve ? "Saque registrado como pago." : "Saque recusado; o valor voltou ao saldo disponível.");
+      } catch (error) { toast(error.message, true); button.disabled = false; }
+    });
+  }
   app.querySelector("#admin-wallet-credit-form")?.addEventListener("submit", async (event) => {
     event.preventDefault();
     const form = event.currentTarget;
@@ -2957,6 +3122,10 @@ async function logout() {
   try {
     await api("/api/logout", { method: "POST", body: "{}" });
     stopStateSync();
+    shownWalletActivityIds.clear();
+    state.withdrawalRequestKey = null;
+    state.withdrawalSubmitting = false;
+    state.walletNeedsRefresh = false;
     state.user = null;
     state.data = null;
     state.adminData = null;
@@ -2984,6 +3153,8 @@ async function start() {
     state.teams = teams.teams;
     state.data = await fetchUserState();
     state.user = state.data.user;
+    shownWalletActivityIds.clear();
+    observeWalletActivity(state.data.walletActivity || [], true);
     if (state.user.role === "admin") {
       state.adminData = await api("/api/admin");
       state.tab = "admin";
