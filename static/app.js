@@ -1,6 +1,6 @@
 const app = document.querySelector("#app");
 const toastRegion = document.querySelector("#toast-region");
-const state = { user: null, data: null, walletData: null, accountData: null, accountSection: "overview", accountPoolFilter: "active", loggedDetailReturnTab: "boloes", liveScores: {}, adminData: null, pixPayment: null, teams: [], tab: "picks", selectedMember: null, playerProfileId: null, selectedStandingRound: null, selectedPoolRoundId: null, compareOpen: false, selectedHistory: null, historyQuery: "", selectedAdminRound: null, selectedAdminCompetition: "all", adminLists: { members: { query: "", page: 1 }, teams: { query: "", page: 1 }, tournaments: { query: "", page: 1 } }, register: false, publicCatalog: null, loggedCatalog: null, publicFilter: "active", poolSearch: "", publicDetail: null, publicDetailTab: "matches", loggedDetail: false, authVisible: false };
+const state = { user: null, data: null, walletData: null, accountData: null, accountSection: "overview", accountPoolFilter: "active", loggedDetailReturnTab: "boloes", liveScores: {}, adminData: null, pixPayment: null, teams: [], tab: "picks", poolSection: "picks", selectedMember: null, playerProfileId: null, selectedStandingRound: null, selectedPoolRoundId: null, compareOpen: false, selectedHistory: null, historyQuery: "", selectedAdminRound: null, selectedAdminCompetition: "all", adminLists: { members: { query: "", page: 1 }, teams: { query: "", page: 1 }, tournaments: { query: "", page: 1 } }, register: false, publicCatalog: null, loggedCatalog: null, publicFilter: "active", poolSearch: "", publicDetail: null, publicDetailTab: "matches", loggedDetail: false, authVisible: false };
 let stateSyncTimer = null;
 let stateSyncInProgress = false;
 let matchClockTimer = null;
@@ -529,6 +529,7 @@ async function submitAuth(event) {
     } else {
       state.pixPayment = await api("/api/payment-info");
       state.tab = "picks";
+      state.poolSection = "picks";
       startStateSync();
     }
     renderApp();
@@ -651,7 +652,7 @@ function renderRoundHero() {
         <div class="fee-details">
           <span><small>${isCompetition ? "Inscrição única da temporada" : "Participação por pessoa"}</small><strong data-fee-weekly>${fee}</strong></span>
           <span><small>${isCompetition ? "Sua inscrição" : "Sua participação"}</small><strong data-fee-user-paid>${userPaid}</strong></span>
-          <span><small>Prêmio líquido desta rodada</small><strong>${formatCurrency(round.prizePoolCents || 0)}</strong></span>
+          <span><small>${isCompetition ? "Prêmio líquido da temporada" : "Prêmio líquido desta rodada"}</small><strong>${formatCurrency(round.prizePoolCents || 0)}</strong></span>
           <span class="fee-deadline"><small>Fechamento · início do 1º jogo</small><strong data-fee-deadline>${formatRoundDeadline(round.paymentDeadline)}</strong></span>
         </div>
         <p class="fee-participants"><span data-fee-paid-count>${paidCount}</span> inscrição(ões) confirmada(s) · comissão administrativa de ${round.adminFeePercent || 0}%${isCompetition ? " sobre o total da temporada" : ""}</p>
@@ -700,6 +701,128 @@ function renderRoundParticipants() {
         <b class="participant-paid">Confirmado · concorrendo</b>
       </div>`).join("")}</div>
   </section>`;
+}
+
+const ACTIVE_POOL_SECTIONS = [
+  ["picks", "Palpites"],
+  ["ranking", "Classificação"],
+  ["participants", "Participantes"],
+  ["prizes", "Premiação"],
+];
+
+function hasActivePoolNavigation() {
+  return state.user?.role === "player" && Boolean(state.data?.round?.id)
+    && state.data.round.status === "active";
+}
+
+function activePoolSection() {
+  if (state.tab === "ranking") return "ranking";
+  return ["participants", "prizes"].includes(state.poolSection) ? state.poolSection : "picks";
+}
+
+function renderActivePoolNavigation() {
+  if (!hasActivePoolNavigation()) return "";
+  const selected = activePoolSection();
+  return `<nav class="active-pool-nav" aria-label="Navegação do bolão">
+    ${ACTIVE_POOL_SECTIONS.map(([key, label]) => `<button type="button" data-pool-section="${key}" class="${selected === key ? "active" : ""}" ${selected === key ? 'aria-current="page"' : ""}>${label}</button>`).join("")}
+  </nav>`;
+}
+
+function selectActivePoolSection(section) {
+  if (!hasActivePoolNavigation() || !ACTIVE_POOL_SECTIONS.some(([key]) => key === section)) return;
+  if (activePoolSection() === section) return;
+
+  // Uma mudança de aba não pode descartar um palpite ainda em edição ou salvando.
+  if (state.tab === "picks" && hasUnsubmittedPicks()) {
+    toast("Conclua os placares e aguarde a confirmação de salvamento antes de trocar de aba. Se desistir de um palpite incompleto, volte os campos ao último valor salvo.");
+    return;
+  }
+
+  state.selectedMember = null;
+  state.playerProfileId = null;
+  state.compareOpen = false;
+  if (section === "ranking") {
+    state.selectedStandingRound = null;
+    state.tab = "ranking";
+    state.poolSection = "picks";
+  } else {
+    state.tab = "picks";
+    state.poolSection = section;
+  }
+  renderApp();
+  app.querySelector(`[data-pool-section="${section}"]`)?.focus({ preventScroll: true });
+}
+
+function renderActivePoolParticipants() {
+  const round = state.data.round;
+  const eligible = (round.participants || []).filter(participant => participant.paid);
+  const label = round.competitionId ? "Temporada" : "Rodada";
+  return `<section class="panel active-pool-participants">
+    <div class="panel-heading"><div><h2>Participantes elegíveis</h2>
+      <span class="subtle">${eligible.length} participante(s) confirmado(s) · ${label}</span></div></div>
+    ${eligible.length ? `<div class="round-participant-list active-pool-participant-list">${eligible.map(participant =>
+      `<article class="round-participant">
+        <div class="active-pool-participant-identity">${teamCrest(participant.team || "Time não informado", "standing-crest")}<div>
+          <strong>${escapeText(participant.name)}${participant.id === state.user.id ? " (você)" : ""}</strong>
+          <small>${escapeText(participant.team || "Time não informado")}</small>
+        </div></div>
+        <b class="participant-paid">Confirmado</b>
+      </article>`).join("")}</div>`
+      : '<p class="empty-note">Ainda não há participantes elegíveis neste bolão.</p>'}
+  </section>`;
+}
+
+function basePositionPrizes(poolCents, percentages) {
+  if (!Number.isSafeInteger(poolCents) || poolCents < 0 ||
+      !Array.isArray(percentages) || !percentages.length || percentages.length > 10 ||
+      percentages.some(percent => !Number.isInteger(percent) || percent < 1 || percent > 100) ||
+      percentages.reduce((total, percent) => total + percent, 0) !== 100) return [];
+  // Mesma regra de centavos da distribuição base no servidor (sem empates).
+  const pool = BigInt(poolCents);
+  const amounts = percentages.map(percent => Number(pool * BigInt(percent) / 100n));
+  amounts[0] += poolCents - amounts.reduce((total, amount) => total + amount, 0);
+  return percentages.map((percent, index) => ({place: index + 1, percent, amountCents: amounts[index]}));
+}
+
+function renderActivePoolPrizes() {
+  const round = state.data.round;
+  const isCompetition = Boolean(round.competitionId);
+  const competition = isCompetition && Number(state.data.competition?.id) === Number(round.competitionId)
+    ? state.data.competition : null;
+  const net = Number(competition?.prizePoolCents ?? round.prizePoolCents ?? 0);
+  const gross = Number(competition?.grossCents ?? round.grossCollectedCents ?? round.totalCollectedCents ?? 0);
+  const adminFee = Number(competition?.adminFeeCents ?? round.adminFeeCents ?? 0);
+  const participationFee = Number(competition?.entryFeeCents ?? round.prizeCents ?? 0);
+  const distribution = basePositionPrizes(net, competition?.payoutPercentages ?? round.payoutPercentages);
+  return `<section class="panel active-pool-prize">
+    <div class="panel-heading"><div><h2>${isCompetition ? "Premiação da temporada" : "Premiação da rodada"}</h2>
+      <span class="subtle">Valores de referência com a arrecadação atual.</span></div></div>
+    <div class="active-pool-prize-summary">
+      <div class="active-pool-prize-net"><span>Premiação líquida prevista</span><strong>${formatCurrency(net)}</strong></div>
+      <div class="active-pool-prize-metrics">
+        <div><span>${isCompetition ? "Inscrição única" : "Inscrição por pessoa"}</span><strong>${formatCurrency(participationFee)}</strong></div>
+        <div><span>Arrecadação confirmada</span><strong>${formatCurrency(gross)}</strong></div>
+        <div><span>Comissão administrativa (${Number(round.adminFeePercent || 0)}%)</span><strong>${formatCurrency(adminFee)}</strong></div>
+      </div>
+    </div>
+    <div class="active-pool-prize-breakdown">
+      <h3>Distribuição base por posição</h3>
+      ${distribution.length ? `<div class="active-pool-prize-list">${distribution.map(prize => `<article class="active-pool-prize-row">
+          ${renderStandingRank(prize.place)}
+          <div><strong>${prize.place}º lugar</strong><span>${prize.percent}% do prêmio líquido</span></div>
+          <b>${formatCurrency(prize.amountCents)}</b>
+        </article>`).join("")}</div>
+        <p class="subtle">Valores sem empates e com arrecadação atual. A distribuição final segue as regras de desempate, o rateio e a classificação ao encerramento ${isCompetition ? "da temporada" : "da rodada"}.</p>`
+        : '<p class="empty-note">Distribuição ainda não disponível.</p>'}
+    </div>
+  </section>`;
+}
+
+function renderActivePoolContent() {
+  const section = activePoolSection();
+  if (section === "participants") return renderActivePoolParticipants();
+  if (section === "prizes") return renderActivePoolPrizes();
+  return `${renderPaymentOptions()}${renderPicks()}`;
 }
 
 function renderRules(scoringVersion = state.data.round.scoringVersion) {
@@ -1360,7 +1483,7 @@ function renderStandings() {
   const generalPanel = `<section class="panel competition-standings">
     <div class="panel-heading"><div><h2>Classificação geral · ${escapeText(competition.name)} ${escapeText(competition.season)}</h2>
       <span class="subtle">${competition.rounds.length} de ${competition.roundCount} rodadas · taxa única ${formatCurrency(competition.entryFeeCents)} · premiação líquida ${formatCurrency(competition.prizePoolCents)}</span></div></div>
-    <div class="standings-rules"><strong>Acumulado da temporada</strong><span>A classificação geral soma os pontos das rodadas. A inscrição é paga uma única vez; 10% da arrecadação vai para a administração e os 90% restantes são distribuídos ao fim do campeonato conforme os percentuais por posição. O destaque visual indica as três primeiras posições atuais; a premiação só é definida após o encerramento da temporada.</span></div>
+    <div class="standings-rules"><strong>Acumulado da temporada</strong><span>A classificação geral soma os pontos das rodadas. A inscrição é paga uma única vez; após o desconto da comissão administrativa, o prêmio líquido é distribuído ao fim do campeonato conforme os percentuais por posição. O destaque visual indica as três primeiras posições atuais; a premiação só é definida após o encerramento da temporada.</span></div>
     <div class="standings-list">${renderEntries(competition.standings, {
       showAwards: false,
       payoutLabel: generalLabel,
@@ -2089,9 +2212,11 @@ function renderApp() {
     : activeNav === "picks"
       ? showFinalReportOnly
         ? `${renderCompetitionJoinPanel()}${renderPoolSelector()}${renderFinishedRoundAnnouncement()}`
-        : `${renderCompetitionJoinPanel()}${renderRoundHero()}${renderPoolSelector()}${renderPaymentOptions()}${renderPicks()}${renderRoundParticipants()}`
+        : hasActivePoolNavigation()
+          ? `${renderCompetitionJoinPanel()}${renderRoundHero()}${renderPoolSelector()}${renderActivePoolNavigation()}${renderActivePoolContent()}`
+          : `${renderCompetitionJoinPanel()}${renderRoundHero()}${renderPoolSelector()}${renderPaymentOptions()}${renderPicks()}${renderRoundParticipants()}`
       : activeNav === "ranking"
-        ? `${renderCompetitionJoinPanel()}${renderPoolSelector()}<div class="content-grid">${renderStandings()}<div>${renderRules(getSelectedRankingRound().scoringVersion)}</div></div>${renderCompare()}${renderPlayerProfile()}`
+        ? `${renderCompetitionJoinPanel()}${renderPoolSelector()}${renderActivePoolNavigation()}<div class="content-grid">${renderStandings()}<div>${renderRules(getSelectedRankingRound().scoringVersion)}</div></div>${renderCompare()}${renderPlayerProfile()}`
         : activeNav === "account" && !isAdmin
           ? renderAccount()
           : activeNav === "wallet"
@@ -2134,6 +2259,9 @@ function renderApp() {
   bindPhoneMask(app);
   app.querySelectorAll("[data-tab]").forEach((button) => button.addEventListener("click", () => {
     selectTab(button.dataset.tab);
+  }));
+  app.querySelectorAll("[data-pool-section]").forEach(button => button.addEventListener("click", () => {
+    selectActivePoolSection(button.dataset.poolSection);
   }));
   app.querySelectorAll("[data-account-section]").forEach(button => button.addEventListener("click", () => {
     const section = button.dataset.accountSection;
@@ -2186,6 +2314,7 @@ function renderApp() {
   app.querySelectorAll("[data-open-pool-round]").forEach((button) => button.addEventListener("click", () => {
     void selectPoolRound(Number(button.dataset.openPoolRound));
     state.tab = "picks";
+    state.poolSection = "picks";
   }));
   app.querySelectorAll("[data-logged-pool-detail]").forEach((button) => button.addEventListener("click", async () => {
     const [kind, id] = button.dataset.loggedPoolDetail.split(":");
@@ -2378,7 +2507,8 @@ function renderApp() {
     }
   });
   if (isAdmin && activeNav === "admin") bindAdminEvents();
-  startMatchClockTimer();
+  const readOnlyPoolSection = activeNav === "picks" && hasActivePoolNavigation() && activePoolSection() !== "picks";
+  startMatchClockTimer(!readOnlyPoolSection);
 }
 
 async function selectTab(tab) {
@@ -2397,6 +2527,7 @@ async function selectTab(tab) {
       if (state.data) state.data.walletBalanceCents = Number(state.walletData.balanceCents || 0);
     }
     state.tab = tab;
+    if (tab === "picks") state.poolSection = "picks";
     renderApp();
   } catch (error) {
     toast(error.message, true);
@@ -3159,6 +3290,7 @@ async function logout() {
     state.selectedPoolRoundId = null;
     state.pendingRender = false;
     state.tab = "picks";
+    state.poolSection = "picks";
     state.selectedMember = null;
     state.compareOpen = false;
     renderAuth();
@@ -3182,6 +3314,7 @@ async function start() {
       state.pixPayment = await api("/api/payment-info");
       showMatchReminderNotifications(state.data.notifications || [], state.data.round.id);
       state.tab = "picks";
+      state.poolSection = "picks";
       startStateSync();
     }
     renderApp();
