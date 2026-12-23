@@ -1,6 +1,6 @@
 const app = document.querySelector("#app");
 const toastRegion = document.querySelector("#toast-region");
-const state = { user: null, data: null, walletData: null, accountData: null, accountSection: "overview", agendaFilter: "all", accountPoolFilter: "active", loggedDetailReturnTab: "boloes", liveScores: {}, adminData: null, pixPayment: null, teams: [], tab: "picks", poolSection: "picks", selectedMember: null, playerProfileId: null, selectedStandingRound: null, selectedPoolRoundId: null, compareOpen: false, selectedHistory: null, historyQuery: "", historyParticipation: "mine", historyPoolFilter: "all", historyPage: 1, selectedAdminRound: null, selectedAdminCompetition: "all", adminSection: "overview", adminLists: { members: { query: "", page: 1 }, registeredMembers: { query: "", page: 1 }, teams: { query: "", page: 1 }, tournaments: { query: "", page: 1 } }, register: false, publicCatalog: null, loggedCatalog: null, publicFilter: "active", poolSearch: "", publicDetail: null, publicDetailTab: "matches", loggedDetail: false, authVisible: false };
+const state = { user: null, data: null, walletData: null, accountData: null, accountSection: "overview", agendaFilter: "all", accountPoolFilter: "active", loggedDetailReturnTab: "boloes", liveScores: {}, adminData: null, pixPayment: null, teams: [], tab: "picks", poolSection: "picks", selectedMember: null, playerProfileId: null, selectedStandingRound: null, rankingKind: null, selectedPoolRoundId: null, compareOpen: false, selectedHistory: null, historyQuery: "", historyParticipation: "mine", historyPoolFilter: "all", historyPage: 1, selectedAdminRound: null, selectedAdminCompetition: "all", adminSection: "overview", adminLists: { members: { query: "", page: 1 }, registeredMembers: { query: "", page: 1 }, teams: { query: "", page: 1 }, tournaments: { query: "", page: 1 } }, register: false, publicCatalog: null, loggedCatalog: null, publicFilter: "active", poolSearch: "", publicDetail: null, publicDetailTab: "matches", loggedDetail: false, authVisible: false };
 let stateSyncTimer = null;
 let stateSyncInProgress = false;
 let matchClockTimer = null;
@@ -198,12 +198,16 @@ function renderCompetitionJoinPanel() {
   </section>`;
 }
 
-async function selectPoolRound(roundId, openPicks = false, focusMatchId = null) {
+async function selectPoolRound(roundId, openPicks = false, focusMatchId = null, rankingSelection = false) {
   const previousRoundId = state.selectedPoolRoundId;
   state.selectedPoolRoundId = roundId;
   try {
     const data = await fetchUserState(roundId);
-    if (state.selectedPoolRoundId !== roundId) return;
+    if (state.selectedPoolRoundId !== roundId) return false;
+    if (rankingSelection && state.tab !== "ranking") {
+      state.selectedPoolRoundId = state.data.round.id;
+      return false;
+    }
     if (data.round.id !== roundId) {
       throw new Error("Não foi possível carregar a rodada selecionada.");
     }
@@ -211,7 +215,9 @@ async function selectPoolRound(roundId, openPicks = false, focusMatchId = null) 
     state.user = state.data.user;
     state.teams = state.data.teams;
     state.selectedStandingRound = null;
+    state.rankingKind = null;
     state.selectedMember = null;
+    state.playerProfileId = null;
     state.compareOpen = false;
     if (openPicks) {
       state.tab = "picks";
@@ -222,10 +228,12 @@ async function selectPoolRound(roundId, openPicks = false, focusMatchId = null) 
       const matchCard = app.querySelector(`.match-card[data-match-id="${focusMatchId}"]`);
       matchCard?.scrollIntoView({ block: "start" });
     }
+    return true;
   } catch (error) {
-    if (state.selectedPoolRoundId !== roundId) return;
+    if (state.selectedPoolRoundId !== roundId) return false;
     state.selectedPoolRoundId = state.data?.round.id ?? previousRoundId;
     toast(error.message, true);
+    return false;
   }
 }
 
@@ -567,6 +575,8 @@ async function submitAuth(event) {
     state.adminSection = "overview";
     state.register = false;
     state.selectedPoolRoundId = null;
+    state.rankingKind = null;
+    clearRankingSelection();
     state.historyParticipation = "mine";
     state.historyPoolFilter = "all";
     state.historyPage = 1;
@@ -814,9 +824,8 @@ function selectActivePoolSection(section) {
   state.playerProfileId = null;
   state.compareOpen = false;
   if (section === "ranking") {
-    state.selectedStandingRound = null;
-    state.tab = "ranking";
     state.poolSection = "picks";
+    return openRankingForCurrentPool();
   } else {
     state.tab = "picks";
     state.poolSection = section;
@@ -1304,6 +1313,7 @@ function renderPicks() {
 
 function renderCompare() {
   const round = getSelectedRankingRound();
+  if (!round) return "";
   const other = round.standings.find((member) => member.id === state.selectedMember);
   if (!other) return "";
   const ownStanding = round.standings.find((member) => member.id === state.user.id);
@@ -1479,14 +1489,181 @@ function renderPlayerProfile() {
   </dialog>`;
 }
 
+// A classificação tem seu próprio contexto: semanal (uma rodada por bolão)
+// ou campeonato (uma temporada, várias rodadas). O histórico fornece os
+// semanais antigos que já não estão disponíveis na API de palpites.
+function rankingRoundKind(round) {
+  return round?.competitionId ? "competition" : "weekly";
+}
+
+function getRankingRounds() {
+  const byId = new Map();
+  for (const round of state.data.history || []) {
+    if (round.id != null) byId.set(round.id, round);
+  }
+  for (const round of state.data.availableRounds || []) {
+    if (round.id != null) byId.set(round.id, { ...byId.get(round.id), ...round });
+  }
+  const current = state.data.round;
+  if (current.id != null) {
+    byId.set(current.id, { ...byId.get(current.id), ...current });
+  }
+  return [...byId.values()];
+}
+
+function getRankingWeeklyPools() {
+  return getRankingRounds().filter(round => !round.competitionId)
+    .sort((a, b) => (a.status === "finished") - (b.status === "finished") || b.id - a.id);
+}
+
+function getRankingCompetitions() {
+  const pools = new Map();
+  for (const round of getRankingRounds()) {
+    if (!round.competitionId) continue;
+    const id = round.competitionId;
+    if (!pools.has(id)) {
+      const current = state.data.competition?.id === id ? state.data.competition : null;
+      pools.set(id, {
+        id,
+        name: round.competitionName || current?.name || round.name,
+        season: round.competitionSeason || current?.season || "",
+        rounds: [],
+      });
+    }
+    pools.get(id).rounds.push(round);
+  }
+  for (const pool of pools.values()) {
+    pool.rounds.sort((a, b) => (a.competitionRoundNumber || 0) - (b.competitionRoundNumber || 0) || a.id - b.id);
+    pool.finished = pool.rounds.every(round => round.status === "finished");
+  }
+  return [...pools.values()].sort((a, b) => a.finished - b.finished || b.id - a.id);
+}
+
+function getPreferredRankingRound(pool) {
+  if (!pool?.rounds.length) return null;
+  return preferredLoggedCompetitionRound(pool.id)
+    || pool.rounds.find(round => round.preferredInCompetition)
+    || pool.rounds.find(round => round.status !== "finished")
+    || pool.rounds.at(-1);
+}
+
+function getRankingKind() {
+  return state.rankingKind || rankingRoundKind(state.data.round);
+}
+
 function getSelectedRankingRound() {
-  const currentRound = {
-    ...state.data.round,
-    standings: state.data.standings,
-  };
-  if (state.selectedStandingRound === null) return currentRound;
-  return state.data.history.find((round) => round.id === state.selectedStandingRound)
-    || currentRound;
+  const currentRound = { ...state.data.round, standings: state.data.standings };
+  const round = state.selectedStandingRound === null
+    ? currentRound
+    : (state.data.history || []).find(item => item.id === state.selectedStandingRound) || currentRound;
+  return round.id != null && rankingRoundKind(round) === getRankingKind() ? round : null;
+}
+
+function clearRankingSelection() {
+  state.selectedStandingRound = null;
+  state.selectedMember = null;
+  state.playerProfileId = null;
+  state.compareOpen = false;
+}
+
+async function selectRankingRound(roundId) {
+  const round = getRankingRounds().find(item => item.id === roundId);
+  if (!round) return false;
+  if (roundId === state.data.round.id) {
+    state.selectedPoolRoundId = state.data.round.id;
+    clearRankingSelection();
+    state.rankingKind = rankingRoundKind(round);
+    renderApp();
+    return true;
+  }
+  if ((state.data.availableRounds || []).some(item => item.id === roundId)) {
+    return selectPoolRound(roundId, false, null, true);
+  }
+  // Não consulte /api/state para uma rodada semanal antiga: ela já está
+  // completa no histórico, inclusive os palpites e a classificação.
+  const historic = (state.data.history || []).find(item => item.id === roundId);
+  if (!historic || (historic.competitionId && state.data.competition?.id !== historic.competitionId)) return false;
+  state.selectedPoolRoundId = state.data.round.id;
+  clearRankingSelection();
+  state.rankingKind = rankingRoundKind(historic);
+  state.selectedStandingRound = roundId;
+  renderApp();
+  return true;
+}
+
+function selectRankingCategory(kind) {
+  if (!["weekly", "competition"].includes(kind) || kind === getRankingKind()) return;
+  const current = state.data.round;
+  const pool = kind === "competition"
+    ? getRankingCompetitions().find(item => item.id === current.competitionId) || getRankingCompetitions()[0]
+    : null;
+  const target = kind === "competition"
+    ? (pool && getPreferredRankingRound(pool))
+    : getRankingWeeklyPools().find(round => round.id === current.id) || getRankingWeeklyPools()[0];
+  if (target) return selectRankingRound(target.id);
+  state.selectedPoolRoundId = current.id;
+  clearRankingSelection();
+  state.rankingKind = kind;
+  renderApp();
+}
+
+function openRankingForCurrentPool() {
+  state.tab = "ranking";
+  state.rankingKind = null;
+  clearRankingSelection();
+  const current = state.data.round;
+  if (current.competitionId) {
+    const pool = getRankingCompetitions().find(item => item.id === current.competitionId);
+    const preferred = pool && getPreferredRankingRound(pool);
+    if (preferred && preferred.id !== current.id) {
+      return selectRankingRound(preferred.id).then(ok => {
+        if (!ok && state.tab === "ranking") renderApp();
+      });
+    }
+  }
+  renderApp();
+  app.querySelector('[data-pool-section="ranking"]')?.focus({ preventScroll: true });
+}
+
+function renderRankingFilters() {
+  const kind = getRankingKind();
+  const round = getSelectedRankingRound();
+  const weekly = getRankingWeeklyPools();
+  const competitions = getRankingCompetitions();
+  const isWeekly = kind === "weekly";
+  const options = isWeekly
+    ? weekly.map(item => ({
+        id: item.id,
+        label: [item.name, item.dateRange, item.status === "finished" ? "Encerrado" : "Ativo"].filter(Boolean).join(" · "),
+      }))
+    : competitions.map(pool => ({
+        id: pool.id,
+        label: [pool.name, pool.season].filter(Boolean).join(" · "),
+      }));
+  const selectedId = isWeekly ? round?.id : round?.competitionId;
+  return `<section class="panel ranking-filters" aria-label="Filtros da classificação">
+    <h1>Classificação</h1>
+    <div class="ranking-category" role="group" aria-label="Tipo de bolão">
+      ${[["weekly", "Bolões semanais"], ["competition", "Campeonatos / Temporadas"]].map(([key, label]) => `<button type="button" data-ranking-kind="${key}" class="${kind === key ? "active" : ""}" aria-pressed="${kind === key}">${label}</button>`).join("")}
+    </div>
+    ${options.length ? `<label class="ranking-pool-picker"><span>${isWeekly ? "Selecionar bolão semanal" : "Selecionar campeonato"}</span>
+      <select data-ranking-pool aria-label="${isWeekly ? "Selecionar bolão semanal" : "Selecionar campeonato"}">
+        ${selectedId == null ? '<option value="" selected disabled>Selecione um bolão</option>' : ""}
+        ${options.map(item => `<option value="${item.id}" ${item.id === selectedId ? "selected" : ""}>${escapeText(item.label)}</option>`).join("")}
+      </select></label>` : ""}
+  </section>`;
+}
+
+function renderRankingContent() {
+  const round = getSelectedRankingRound();
+  const empty = getRankingKind() === "weekly"
+    ? "Nenhum bolão semanal disponível."
+    : "Nenhum campeonato disponível para classificação. Consulte os bolões ativos e encerrados no catálogo.";
+  return `${renderRankingFilters()}${round ? `
+    ${round.id === state.data.round.id ? renderActivePoolNavigation() : ""}
+    <div class="content-grid ranking-content"><div class="ranking-panels">${renderStandings()}</div><div>${renderRules(round.scoringVersion)}</div></div>
+    ${renderCompare()}${renderPlayerProfile()}
+  ` : `<section class="panel"><p class="empty-note">${empty}</p></section>`}`;
 }
 
 function renderStandingRecord(member, includeTeam = true) {
@@ -1511,8 +1688,14 @@ function renderStandingMovement(change) {
 
 function renderStandings() {
   const round = getSelectedRankingRound();
-  const pastRounds = state.data.history.filter((item) => item.id !== state.data.round.id);
-  const competition = state.data.competition;
+  if (!round) return "";
+  const competition = round.competitionId && state.data.competition?.id === round.competitionId
+    ? state.data.competition : null;
+  const pool = competition && getRankingCompetitions().find(item => item.id === competition.id);
+  const preferredRound = pool && getPreferredRankingRound(pool);
+  const roundFilter = pool ? `<label class="standing-round-picker"><span>Visualizar rodada</span><select data-standing-round aria-label="Visualizar rodada deste campeonato">
+    ${pool.rounds.map(item => `<option value="${item.id}" ${round.id === item.id ? "selected" : ""}>${item.id === preferredRound?.id ? (pool.finished ? "Última rodada · " : "Rodada atual · ") : ""}${escapeText(item.competitionRoundNumber ? `Rodada ${item.competitionRoundNumber} · ${item.dateRange || item.name}` : item.name)}${item.status === "finished" ? " · Encerrada" : ""}</option>`).join("")}
+  </select></label>` : "";
   const renderEntries = (standings, {
     showAwards = true,
     payoutLabel = "",
@@ -1541,10 +1724,7 @@ function renderStandings() {
     : round.status === "finished" ? "Prêmio" : "Previsto";
   const roundPanel = `<section class="panel">
     <div class="panel-heading standings-heading"><div><h2>Classificação · ${escapeText(round.name)}</h2><span class="subtle">Somente os pontos desta rodada · prêmio total: ${formatCurrency(round.prizePoolCents || 0)}</span></div>
-      <label class="standing-round-picker"><span>Visualizar rodada</span><select data-standing-round aria-label="Visualizar classificação de outra rodada">
-        <option value="current" ${state.selectedStandingRound === null ? "selected" : ""}>Rodada atual · ${escapeText(state.data.round.name)}</option>
-        ${pastRounds.map((item) => `<option value="${item.id}" ${state.selectedStandingRound === item.id ? "selected" : ""}>${escapeText(item.name)}</option>`).join("")}
-      </select></label>
+      ${roundFilter}
     </div>
     <div class="standings-rules"><strong>Desempate e movimento na classificação</strong><span>A ordem é: pontos, placares exatos e resultados corretos (vitória, empate ou derrota). Se os três critérios empatarem, a posição e o prêmio são divididos. As setas mostram a mudança após o resultado mais recente.</span></div>
     <div class="standings-list">${renderEntries(round.standings, {
@@ -2623,7 +2803,7 @@ function renderApp() {
           ? `${renderCompetitionJoinPanel()}${renderRoundHero()}${renderPoolSelector()}${renderActivePoolNavigation()}${renderActivePoolContent()}`
           : `${renderCompetitionJoinPanel()}${renderRoundHero()}${renderPoolSelector()}${renderPaymentOptions()}${renderPicks()}${renderRoundParticipants()}`
       : activeNav === "ranking"
-        ? `${renderCompetitionJoinPanel()}${renderPoolSelector()}${renderActivePoolNavigation()}<div class="content-grid">${renderStandings()}<div>${renderRules(getSelectedRankingRound().scoringVersion)}</div></div>${renderCompare()}${renderPlayerProfile()}`
+        ? renderRankingContent()
         : activeNav === "account" && !isAdmin
           ? renderAccount()
           : activeNav === "wallet"
@@ -2737,14 +2917,22 @@ function renderApp() {
     state.selectedHistory = null;
     renderApp();
   });
-  app.querySelector("[data-standing-round]")?.addEventListener("change", (event) => {
-    state.selectedStandingRound = event.currentTarget.value === "current"
-      ? null
-      : Number(event.currentTarget.value);
-    state.selectedMember = null;
-    state.playerProfileId = null;
-    state.compareOpen = false;
-    renderApp();
+  app.querySelectorAll("[data-ranking-kind]").forEach(button => button.addEventListener("click", () => {
+    void selectRankingCategory(button.dataset.rankingKind);
+  }));
+  app.querySelector("[data-ranking-pool]")?.addEventListener("change", async event => {
+    const id = Number(event.currentTarget.value);
+    const target = getRankingKind() === "weekly"
+      ? getRankingWeeklyPools().find(item => item.id === id)
+      : getPreferredRankingRound(getRankingCompetitions().find(item => item.id === id) || { rounds: [] });
+    if (target && !await selectRankingRound(target.id) && state.tab === "ranking") renderApp();
+  });
+  app.querySelector("[data-standing-round]")?.addEventListener("change", async event => {
+    const id = Number(event.currentTarget.value);
+    const round = getSelectedRankingRound();
+    const pool = getRankingCompetitions().find(item => item.id === round?.competitionId);
+    if (!pool?.rounds.some(item => item.id === id)) return;
+    if (!await selectRankingRound(id) && state.tab === "ranking") renderApp();
   });
   app.querySelectorAll("[data-logged-pool-filter]").forEach((button) => button.addEventListener("click", () => {
     state.publicFilter = button.dataset.loggedPoolFilter;
@@ -2961,8 +3149,8 @@ function renderApp() {
 }
 
 async function selectTab(tab) {
-  if (tab === "account" && state.tab === "picks" && hasUnsubmittedPicks()) {
-    toast("Conclua os placares e aguarde a confirmação de salvamento antes de abrir sua conta.");
+  if (["account", "ranking"].includes(tab) && state.tab === "picks" && hasUnsubmittedPicks()) {
+    toast("Conclua os placares e aguarde a confirmação de salvamento antes de trocar de aba.");
     return;
   }
   if (tab === "admin" && state.user.role !== "admin") return;
@@ -2970,6 +3158,10 @@ async function selectTab(tab) {
   if (tab !== "ranking") state.compareOpen = false;
   if (tab !== "ranking") state.playerProfileId = null;
   try {
+    if (tab === "ranking") {
+      if (state.tab !== "ranking") await openRankingForCurrentPool();
+      return;
+    }
     if (tab === "admin") state.adminData = await api("/api/admin");
     if (tab === "boloes") state.loggedCatalog = await api("/api/public/boloes");
     if (tab === "account") {
@@ -3750,6 +3942,8 @@ async function logout() {
     state.publicDetail = null;
     state.pixPayment = null;
     state.selectedPoolRoundId = null;
+    state.rankingKind = null;
+    clearRankingSelection();
     state.pendingRender = false;
     state.tab = "picks";
     state.poolSection = "picks";
