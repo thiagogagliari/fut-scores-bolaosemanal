@@ -1,6 +1,6 @@
 const app = document.querySelector("#app");
 const toastRegion = document.querySelector("#toast-region");
-const state = { user: null, data: null, walletData: null, accountData: null, accountSection: "overview", accountPoolFilter: "active", loggedDetailReturnTab: "boloes", liveScores: {}, adminData: null, pixPayment: null, teams: [], tab: "picks", poolSection: "picks", selectedMember: null, playerProfileId: null, selectedStandingRound: null, selectedPoolRoundId: null, compareOpen: false, selectedHistory: null, historyQuery: "", selectedAdminRound: null, selectedAdminCompetition: "all", adminSection: "overview", adminLists: { members: { query: "", page: 1 }, registeredMembers: { query: "", page: 1 }, teams: { query: "", page: 1 }, tournaments: { query: "", page: 1 } }, register: false, publicCatalog: null, loggedCatalog: null, publicFilter: "active", poolSearch: "", publicDetail: null, publicDetailTab: "matches", loggedDetail: false, authVisible: false };
+const state = { user: null, data: null, walletData: null, accountData: null, accountSection: "overview", agendaFilter: "all", accountPoolFilter: "active", loggedDetailReturnTab: "boloes", liveScores: {}, adminData: null, pixPayment: null, teams: [], tab: "picks", poolSection: "picks", selectedMember: null, playerProfileId: null, selectedStandingRound: null, selectedPoolRoundId: null, compareOpen: false, selectedHistory: null, historyQuery: "", selectedAdminRound: null, selectedAdminCompetition: "all", adminSection: "overview", adminLists: { members: { query: "", page: 1 }, registeredMembers: { query: "", page: 1 }, teams: { query: "", page: 1 }, tournaments: { query: "", page: 1 } }, register: false, publicCatalog: null, loggedCatalog: null, publicFilter: "active", poolSearch: "", publicDetail: null, publicDetailTab: "matches", loggedDetail: false, authVisible: false };
 let stateSyncTimer = null;
 let stateSyncInProgress = false;
 let matchClockTimer = null;
@@ -190,7 +190,7 @@ function renderCompetitionJoinPanel() {
   </section>`;
 }
 
-async function selectPoolRound(roundId, openPicks = false) {
+async function selectPoolRound(roundId, openPicks = false, focusMatchId = null) {
   const previousRoundId = state.selectedPoolRoundId;
   state.selectedPoolRoundId = roundId;
   try {
@@ -210,6 +210,10 @@ async function selectPoolRound(roundId, openPicks = false) {
       state.poolSection = "picks";
     }
     renderApp();
+    if (openPicks && Number.isSafeInteger(focusMatchId)) {
+      const matchCard = app.querySelector(`.match-card[data-match-id="${focusMatchId}"]`);
+      matchCard?.scrollIntoView({ block: "start" });
+    }
   } catch (error) {
     if (state.selectedPoolRoundId !== roundId) return;
     state.selectedPoolRoundId = state.data?.round.id ?? previousRoundId;
@@ -1603,8 +1607,76 @@ function renderParticipantNotices() {
   </section>`;
 }
 
+const AGENDA_FILTERS = [["all", "Todos"], ["saved", "Com palpite"], ["missing", "Sem palpite"]];
+
+function agendaDateTime(iso) {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return null;
+  return {
+    timestamp: date.getTime(),
+    day: date.toLocaleDateString("pt-BR", {
+      weekday: "long", day: "2-digit", month: "long", timeZone: "America/Sao_Paulo",
+    }),
+    time: date.toLocaleTimeString("pt-BR", {
+      hour: "2-digit", minute: "2-digit", timeZone: "America/Sao_Paulo",
+    }),
+  };
+}
+
+function renderAgendaMatch(match, time) {
+  const roundTitle = [match.competitionName, match.competitionSeason, match.roundName]
+    .filter(Boolean).join(" · ");
+  const hasPick = Array.isArray(match.pick) && match.pick.length === 2;
+  const status = match.paymentPending ? "Inscrição pendente" : hasPick ? "Palpite salvo" : "Sem palpite";
+  const action = match.paymentPending ? "Ver rodada" : hasPick ? "Ver jogo" : "Ver palpites";
+  return `<article class="agenda-match" data-agenda-game="${Number(match.matchId)}">
+    <header class="agenda-match-heading">
+      <div><strong>${escapeText(roundTitle)}</strong>${match.tournament && match.tournament !== match.competitionName ? `<small>${escapeText(match.tournament)}</small>` : ""}</div>
+      <time datetime="${escapeText(match.startsAt)}">${escapeText(time)}</time>
+    </header>
+    <div class="agenda-match-body">
+      <div class="agenda-teams">
+        <div class="agenda-team">${teamCrest(match.home, "agenda-crest")}<strong>${escapeText(match.home)}</strong></div>
+        <div class="agenda-team">${teamCrest(match.away, "agenda-crest")}<strong>${escapeText(match.away)}</strong></div>
+      </div>
+      <div class="agenda-pick">
+        ${hasPick ? `<small>Seu palpite</small><strong>${escapeText(match.pick[0])} × ${escapeText(match.pick[1])}</strong>` : ""}
+        ${match.boosted ? '<span class="agenda-boost">Bônus 2×</span>' : ""}
+      </div>
+    </div>
+    <div class="agenda-match-actions">
+      <span class="agenda-status${!match.paymentPending && hasPick ? " saved" : " pending"}">${status}</span>
+      <button type="button" class="member-action" data-open-pool-round="${Number(match.roundId)}" data-agenda-match="${Number(match.matchId)}" aria-label="${escapeText(action + ": " + match.home + " × " + match.away)}">${action}</button>
+    </div>
+  </article>`;
+}
+
+function renderParticipantAgenda() {
+  const agenda = state.data?.noticeSummary?.agenda;
+  const all = (Array.isArray(agenda) ? agenda : []).map(match => ({match, date: agendaDateTime(match.startsAt)}))
+    .filter(item => item.date).sort((a, b) => a.date.timestamp - b.date.timestamp || Number(a.match.roundId) - Number(b.match.roundId) || Number(a.match.matchId) - Number(b.match.matchId));
+  const saved = all.filter(item => Array.isArray(item.match.pick) && item.match.pick.length === 2);
+  const missing = all.filter(item => !Array.isArray(item.match.pick) || item.match.pick.length !== 2);
+  const filter = AGENDA_FILTERS.some(([key]) => key === state.agendaFilter) ? state.agendaFilter : "all";
+  const lists = { all, saved, missing };
+  const groups = new Map();
+  for (const item of lists[filter]) {
+    if (!groups.has(item.date.day)) groups.set(item.date.day, []);
+    groups.get(item.date.day).push(item);
+  }
+  return `<section class="account-agenda" aria-label="Agenda dos meus jogos">
+    <div class="account-section-title"><div><h2>Minha agenda</h2><p class="subtle notice-intro">Próximos 7 dias · horário de Brasília</p></div><button type="button" class="member-action" data-agenda-refresh>Atualizar</button></div>
+    <div class="agenda-filters logged-pool-filters" role="group" aria-label="Filtrar jogos da agenda">${AGENDA_FILTERS.map(([key, label]) =>
+      `<button type="button" data-agenda-filter="${key}" class="${filter === key ? "active" : ""}" aria-pressed="${filter === key}">${label}<span>${lists[key].length}</span></button>`).join("")}</div>
+    ${groups.size ? [...groups].map(([day, items]) =>
+      `<section class="agenda-day"><div class="agenda-day-heading"><h3>${escapeText(day)}</h3><span>${items.length} ${items.length === 1 ? "jogo" : "jogos"}</span></div><div class="agenda-grid">${items.map(({match, date}) => renderAgendaMatch(match, date.time)).join("")}</div></section>`).join("")
+      : `<div class="panel agenda-empty"><p>${!Array.isArray(agenda) ? "Aguardando atualização da agenda." : all.length ? "Nenhum jogo corresponde a este filtro." : "Nenhum jogo dos seus bolões está previsto para os próximos 7 dias."}</p>
+        ${!all.length && Array.isArray(agenda) ? '<button class="member-action" type="button" data-tab="boloes">Ver bolões</button>' : ""}</div>`}
+  </section>`;
+}
+
 function renderAccountNavigation(section = state.accountSection) {
-  const items = [["overview", "Visão geral"], ["notices", "Avisos"], ["wallet", "Carteira"], ["pools", "Meus bolões"], ["profile", "Meu perfil"]];
+  const items = [["overview", "Visão geral"], ["notices", "Avisos"], ["agenda", "Agenda"], ["wallet", "Carteira"], ["pools", "Meus bolões"], ["profile", "Meu perfil"]];
   const count = getParticipantNotices().count;
   return `<nav class="account-tabs" aria-label="Minha conta">${items.map(([key, label]) =>
     `<button type="button" data-account-section="${key}" class="${section === key ? "active" : ""}" ${key === "notices" ? ` aria-label="Avisos${count ? ` · ${count} pendentes` : ""}"` : ""} ${section === key ? 'aria-current="page"' : ""}>${label}${key === "notices" ? renderNoticeBadge(count) : ""}</button>`
@@ -1669,7 +1741,7 @@ function renderAccount() {
       <div class="account-balance"><span>Saldo disponível</span><strong>${formatCurrency(balance)}</strong><button type="button" class="save-button" data-tab="wallet">Abrir carteira</button></div>
     </div>
     ${renderAccountNavigation(section)}
-    ${section === "profile" ? profile : section === "notices" ? renderParticipantNotices() : !account ? '<p class="empty-note">Não foi possível carregar seu painel. <button type="button" class="member-action" data-account-refresh>Tentar novamente</button></p>' : section === "pools" ? poolSection : overview}
+    ${section === "profile" ? profile : section === "notices" ? renderParticipantNotices() : section === "agenda" ? renderParticipantAgenda() : !account ? '<p class="empty-note">Não foi possível carregar seu painel. <button type="button" class="member-action" data-account-refresh>Tentar novamente</button></p>' : section === "pools" ? poolSection : overview}
   </section>`;
 }
 
@@ -2456,15 +2528,22 @@ function renderApp() {
     const section = button.dataset.accountSection;
     if (section === "wallet") return void selectTab("wallet");
     state.accountSection = section;
-    if (state.tab === "account" && (state.accountData || section === "notices")) renderApp();
+    if (state.tab === "account" && (state.accountData || ["notices", "agenda"].includes(section))) renderApp();
     else void selectTab("account");
+  }));
+  app.querySelectorAll("[data-agenda-filter]").forEach(button => button.addEventListener("click", () => {
+    const filter = button.dataset.agendaFilter;
+    if (!AGENDA_FILTERS.some(([key]) => key === filter)) return;
+    state.agendaFilter = filter;
+    renderApp();
+    app.querySelector(`[data-agenda-filter="${filter}"]`)?.focus({ preventScroll: true });
   }));
   app.querySelectorAll("[data-account-pool-filter]").forEach(button => button.addEventListener("click", () => {
     state.accountPoolFilter = button.dataset.accountPoolFilter;
     renderApp();
   }));
   app.querySelector("[data-account-refresh]")?.addEventListener("click", () => void selectTab("account"));
-  app.querySelector("[data-notices-refresh]")?.addEventListener("click", async (event) => {
+  app.querySelector("[data-notices-refresh], [data-agenda-refresh]")?.addEventListener("click", async (event) => {
     const button = event.currentTarget;
     button.disabled = true;
     try { await syncUserState(); }
@@ -2507,7 +2586,7 @@ function renderApp() {
     replacement?.setSelectionRange(cursor, cursor);
   });
   app.querySelectorAll("[data-open-pool-round]").forEach((button) => button.addEventListener("click", () => {
-    void selectPoolRound(Number(button.dataset.openPoolRound), true);
+    void selectPoolRound(Number(button.dataset.openPoolRound), true, button.dataset.agendaMatch ? Number(button.dataset.agendaMatch) : null);
   }));
   app.querySelectorAll("[data-logged-pool-detail]").forEach((button) => button.addEventListener("click", async () => {
     const [kind, id] = button.dataset.loggedPoolDetail.split(":");
@@ -2699,7 +2778,9 @@ function renderApp() {
   });
   if (isAdmin && activeNav === "admin") bindAdminEvents();
   const readOnlyPoolSection = activeNav === "picks" && hasActivePoolNavigation() && activePoolSection() !== "picks";
-  startMatchClockTimer(!readOnlyPoolSection);
+  // A agenda usa apenas os horários cadastrados, sem reiniciar consultas de placar.
+  const showingAgenda = activeNav === "account" && state.accountSection === "agenda";
+  startMatchClockTimer(!readOnlyPoolSection && !showingAgenda);
 }
 
 async function selectTab(tab) {
@@ -2943,6 +3024,7 @@ async function syncUserState() {
       state.loggedDetail = false;
       state.publicDetail = null;
       state.accountSection = "overview";
+      state.agendaFilter = "all";
       state.accountPoolFilter = "active";
       renderAuth();
     } else if (!state.syncErrorShown) {
@@ -3485,6 +3567,7 @@ async function logout() {
     state.walletData = null;
     state.accountData = null;
     state.accountSection = "overview";
+    state.agendaFilter = "all";
     state.accountPoolFilter = "active";
     state.loggedDetail = false;
     state.publicDetail = null;

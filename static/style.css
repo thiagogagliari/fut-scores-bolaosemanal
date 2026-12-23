@@ -1914,3 +1914,67 @@ a { color: inherit; text-decoration: none; }
   .wallet-entry-amounts > div { padding: 8px 6px; }
   .wallet-entry-amounts strong { font-size: 13px; }
 }
+
+/* Etapa 9 · Agenda pessoal. Só os jogos dos próprios bolões, por data. */
+.account-tabs { grid-template-columns: repeat(6,minmax(0,1fr)); }
+.account-agenda { display: grid; grid-template-columns: minmax(0,1fr); gap: 16px; min-width: 0; }
+.account-agenda .account-section-title { margin: 0; }
+.agenda-filters { width: fit-content; max-width: 100%; }
+.agenda-filters button { min-height: 40px; display: flex; align-items: center; justify-content: center; gap: 6px; }
+.agenda-filters button > span { padding: 2px 6px; min-width: 19px; border-radius: 99px; background: #263846; color: #cbdbe4; font-size: 10px; text-align: center; font-variant-numeric: tabular-nums; }
+.agenda-filters button.active > span { background: #0b6e4b; color: #ecfff3; }
+.agenda-day { display: grid; gap: 10px; min-width: 0; }
+.agenda-day-heading { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+.agenda-day-heading h3 { margin: 0; color: #e4eef5; font-size: 14px; text-transform: capitalize; line-height: 1.4; }
+.agenda-day-heading > span { color: #a7b7c5; font-size: 11px; white-space: nowrap; }
+.agenda-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px; }
+.agenda-match {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid #263f50;
+  border-radius: 13px;
+  background: linear-gradient(135deg,#101e29,#091620);
+}
+.agenda-match-heading { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: start; gap: 10px; padding-bottom: 10px; border-bottom: 1px solid #253b48; }
+.agenda-match-heading > div { display: grid; gap: 5px; min-width: 0; }
+.agenda-match-heading strong { font-size: 12px; line-height: 1.35; overflow-wrap: anywhere; color: #c4d4e0; }
+.agenda-match-heading small { color: #97aaba; font-size: 10px; overflow-wrap: anywhere; }
+.agenda-match-heading time { color: #f1f7fa; font-weight: 800; font-size: 16px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.agenda-match-body { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; gap: 12px; min-width: 0; }
+.agenda-teams { display: grid; gap: 9px; min-width: 0; }
+.agenda-team { display: grid; grid-template-columns: 31px minmax(0,1fr); align-items: center; gap: 9px; min-width: 0; }
+.agenda-crest { width: 30px; height: 34px; }
+.agenda-team strong { min-width: 0; color: #edf5f8; font-size: 13px; line-height: 1.3; overflow-wrap: anywhere; }
+.agenda-pick { display: grid; gap: 5px; justify-items: end; align-content: center; min-width: 0; }
+.agenda-pick small { color: #aebdca; font-size: 10px; text-align: right; }
+.agenda-pick > strong { color: #8ce5b0; font-size: 19px; font-weight: 800; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.agenda-boost { padding: 3px 6px; border-radius: 6px; background: #302719; color: #ffd478; font-size: 9px; }
+.agenda-match-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 9px; padding-top: 10px; border-top: 1px solid #253b48; }
+.agenda-status { max-width: 100%; padding: 5px 8px; border: 1px solid #55482d; border-radius: 7px; background: #282316; color: #ffda85; font-size: 10px; line-height: 1.35; overflow-wrap: anywhere; }
+.agenda-status.saved { border-color: #285b46; background: #123025; color: #92e9b4; }
+.agenda-match-actions .member-action { min-height: 36px; padding-inline: 13px; border-color: #2e7055; color: #a8efc1; background: #102a22; }
+.agenda-match-actions .member-action:hover { border-color: var(--green); }
+.agenda-empty { display: grid; justify-items: center; gap: 12px; padding: 24px 14px; color: var(--muted); text-align: center; font-size: 13px; line-height: 1.5; }
+.agenda-empty p { margin: 0; }
+.match-card[data-match-id] { scroll-margin-top: 84px; }
+
+@media (max-width: 800px) {
+  .account-tabs { grid-template-columns: repeat(3,minmax(0,1fr)); }
+  .account-tabs > button, .account-tabs > button:nth-child(n+4) { grid-column: auto; }
+  .account-agenda { gap: 13px; }
+  .agenda-filters { width: 100%; }
+  .agenda-filters button { flex: 1 1 0; min-width: 0; min-height: 44px; padding-inline: 5px; white-space: normal; font-size: 11px; }
+  .agenda-grid { grid-template-columns: minmax(0,1fr); gap: 9px; }
+  .agenda-match { padding: 12px; gap: 10px; }
+  .agenda-match-actions .member-action { min-height: 44px; }
+  .account-agenda .account-section-title .member-action { min-height: 44px; }
+  .match-card[data-match-id] { scroll-margin-top: 0; }
+}
+@media (max-width: 360px) {
+  .agenda-match { padding: 10px; }
+  .agenda-filters button { gap: 4px; font-size: 10px; }
+  .agenda-match-heading time { font-size: 14px; }
+  .agenda-match-actions .member-action { flex: 1 1 100%; }
+}

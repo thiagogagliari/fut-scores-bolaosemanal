@@ -2388,7 +2388,7 @@ def make_player_notice_summary(
     picks_by_match: dict,
     now: datetime,
 ) -> dict[str, object]:
-    """Read-only pending tasks, grouped by eligible/started participation and round.
+    """Read-only pending tasks and upcoming matches for own participations.
 
     Limit the horizon to seven days to avoid showing every future season round
     at once. Reuse the existing availability/eligibility and saved-pick data.
@@ -2403,11 +2403,12 @@ def make_player_notice_summary(
                    r.competition_round_number, r.scoring_version,
                    c.name AS competition_name, c.season AS competition_season,
                    m.id AS match_id, m.starts_at, m.home_team, m.away_team,
-                   m.home_result, m.away_result,
+                   m.home_result, m.away_result, t.name AS tournament_name,
                    pay.paid AS weekly_paid, pay.paid_at AS weekly_paid_at,
                    b.match_id AS boost_match_id
             FROM matches m JOIN rounds r ON r.id = m.round_id
             LEFT JOIN competitions c ON c.id = r.competition_id
+            LEFT JOIN tournaments t ON t.id = m.tournament_id
             LEFT JOIN competition_participants cp
               ON cp.competition_id = r.competition_id AND cp.user_id = ?
             LEFT JOIN payments pay ON pay.round_id = r.id AND pay.user_id = ?
@@ -2421,6 +2422,7 @@ def make_player_notice_summary(
                 grouped.setdefault(row["round_id"], []).append(row)
     horizon = now + timedelta(days=7)
     notices = []
+    agenda = []
     for round_id, matches in grouped.items():
         matches.sort(key=lambda row: (datetime_utc_sort_key(row["starts_at"]), row["match_id"]))
         first = matches[0]
@@ -2441,6 +2443,25 @@ def make_player_notice_summary(
             if now < datetime_utc_sort_key(match["starts_at"]) <= horizon
             and (match["home_result"] is None or match["away_result"] is None)
         ]
+        # Keep saved picks as well as pending ones. The agenda is independent
+        # of whether this round currently has any action reminders.
+        for match in upcoming:
+            agenda.append({
+                "roundId": round_id,
+                "roundName": first["round_name"],
+                "competitionId": first["competition_id"],
+                "competitionName": first["competition_name"],
+                "competitionSeason": first["competition_season"],
+                "roundNumber": first["competition_round_number"],
+                "matchId": match["match_id"],
+                "startsAt": datetime_utc_sort_key(match["starts_at"]).isoformat(),
+                "home": match["home_team"],
+                "away": match["away_team"],
+                "tournament": match["tournament_name"],
+                "pick": picks_by_match.get(match["match_id"]),
+                "boosted": first["boost_match_id"] == match["match_id"],
+                "paymentPending": payment_pending,
+            })
         missing = [
             match for match in upcoming if match["match_id"] not in picks_by_match
         ] if eligible else []
@@ -2472,7 +2493,10 @@ def make_player_notice_summary(
         "SELECT COUNT(*) AS total FROM wallet_deposits WHERE user_id = ? AND status = 'pending'",
         (user_id,),
     ).fetchone()["total"]
-    return {"rounds": notices, "pendingDepositCount": int(pending_deposits)}
+    agenda.sort(key=lambda item: (
+        datetime_utc_sort_key(item["startsAt"]), item["roundId"], item["matchId"]
+    ))
+    return {"rounds": notices, "pendingDepositCount": int(pending_deposits), "agenda": agenda}
 
 
 def make_state(
