@@ -1588,3 +1588,119 @@ a { color: inherit; text-decoration: none; }
   .active-pool-prize-row { grid-template-columns: 28px minmax(0,1fr) minmax(0,auto); padding: 10px; gap: 7px; }
   .active-pool-prize-row > b { font-size: 14px; max-width: 33vw; }
 }
+
+/* Etapa 7 · seções do painel administrativo (somente administrador) */
+.admin-dashboard { gap: 16px; min-width: 0; }
+.admin-section-nav {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 5px;
+  min-width: 0;
+  padding: 5px;
+  border: 1px solid #254353;
+  border-radius: 13px;
+  background: #08141e;
+  scroll-margin-top: 82px;
+}
+.admin-section-nav button {
+  min-width: 0;
+  min-height: 46px;
+  padding: 10px 6px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: #aabcc9;
+  font-size: 13px;
+  font-weight: 800;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+.admin-section-nav button:hover { color: #f3f8fa; background: #152c38; }
+.admin-section-nav button.active { color: #a1f7bc; background: #10392c; box-shadow: inset 0 -2px var(--green); }
+.admin-section-nav button:focus-visible { outline-offset: -2px; }
+.admin-section-content { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; min-width: 0; }
+.admin-section-content[hidden] { display: none !important; }
+.admin-section-content > * { min-width: 0; }
+.admin-section-content .admin-round-hero { margin-top: 0; }
+.admin-section-content [data-admin-anchor] { scroll-margin-top: 82px; }
+.admin-section-content .panel-heading > div { min-width: 0; overflow-wrap: anywhere; }
+.admin-section-overview .history-stats {
+  grid-template-columns: repeat(4, minmax(0,1fr));
+  margin: 0;
+  padding: 16px;
+  gap: 10px;
+}
+.admin-section-overview .stat-card {
+  min-width: 0;
+  padding: 16px;
+  border-color: #263f50;
+  border-radius: 11px;
+  background: #0b1923;
+}
+.admin-section-overview .stat-card span { line-height: 1.45; }
+.admin-section-overview .stat-card strong { font-size: clamp(19px, 2.25vw, 28px); overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.admin-pending-grid { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 10px; padding: 16px; }
+.admin-pending-card {
+  display: grid;
+  align-content: start;
+  gap: 8px;
+  min-width: 0;
+  padding: 17px;
+  border: 1px solid #263f50;
+  border-radius: 11px;
+  background: #0b1923;
+  color: var(--text);
+  text-align: left;
+}
+.admin-pending-card span { color: #c4d2df; font-size: 12px; line-height: 1.45; }
+.admin-pending-card strong { color: #9edbb7; font-size: 29px; font-variant-numeric: tabular-nums; }
+.admin-pending-card.has-pending { border-color: #6c5730; background: #231f16; }
+.admin-pending-card.has-pending strong { color: #ffd478; }
+.admin-pending-card small { color: #85e8ac; font-size: 11px; }
+.admin-pending-card:hover { border-color: #38b579; }
+.admin-section-link { padding: 0 18px 18px; }
+.admin-section-wallet .wallet-admin-panel > h3 { padding-inline: 18px; margin: 14px 0 8px; font-size: 15px; }
+.admin-section-wallet .wallet-balance-list, .admin-section-wallet .wallet-deposit-list { padding: 0 18px 14px; }
+.admin-section-wallet .wallet-admin-deposit > span { overflow-wrap: anywhere; }
+.admin-section-wallet .wallet-manual-credit-form { margin: 0; }
+.admin-section-content .admin-form label,
+.admin-section-content .admin-match-controls label,
+.admin-section-content .admin-team-row label,
+.admin-section-content .pix-admin-form > label { min-width: 0; }
+.admin-section-content .admin-form input,
+.admin-section-content .admin-form select,
+.admin-section-content .pix-admin-form input { min-width: 0; max-width: 100%; }
+
+@media (max-width: 800px) {
+  .admin-dashboard, .admin-section-content { gap: 12px; }
+  .admin-section-nav { grid-template-columns: repeat(3, minmax(0,1fr)); }
+  .admin-section-nav, .admin-section-content [data-admin-anchor] { scroll-margin-top: 0; }
+  .admin-section-nav button { font-size: 12px; }
+  .admin-section-overview .history-stats { grid-template-columns: repeat(2, minmax(0,1fr)); padding: 12px; gap: 8px; }
+  .admin-section-overview .stat-card { padding: 13px 10px; }
+  .admin-pending-grid { grid-template-columns: minmax(0,1fr); padding: 12px; gap: 8px; }
+  .admin-pending-card { grid-template-columns: minmax(0,1fr) auto; align-items: center; gap: 5px 10px; padding: 13px; }
+  .admin-pending-card strong { grid-column: 2; grid-row: 1 / span 2; font-size: 24px; }
+  .admin-pending-card small { grid-column: 1; }
+  .admin-section-wallet .wallet-admin-panel > h3 { padding-inline: 12px; }
+  .admin-section-wallet .wallet-balance-list, .admin-section-wallet .wallet-deposit-list { padding: 0 12px 12px; }
+  .admin-section-content .admin-member-row,
+  .admin-section-content .admin-member-row:not(:has(input[data-payment])) {
+    grid-template-columns: 32px minmax(0,1fr) minmax(0,1fr) 24px;
+    gap: 7px;
+  }
+  .admin-section-content .admin-member-copy { grid-column: 2 / 4; }
+  .admin-section-content .admin-member-row input { grid-column: 4; grid-row: 1; justify-self: center; }
+  .admin-section-content .admin-member-row .payment-state { grid-column: 2 / 5; grid-row: 2; overflow-wrap: anywhere; }
+  .admin-section-content .admin-member-row .member-action { grid-column: 2; grid-row: 3; }
+  .admin-section-content .admin-member-row .delete-button { grid-column: 3 / 5; grid-row: 3; }
+  .admin-section-content .admin-member-row:not(:has(input[data-payment])) .member-action,
+  .admin-section-content .admin-member-row:not(:has(input[data-payment])) .delete-button { grid-row: 2; }
+  .admin-section-content .admin-member-copy small { white-space: normal; overflow-wrap: anywhere; }
+}
+@media (max-width: 480px) {
+  .admin-section-nav { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .admin-section-content .admin-form .save-button { white-space: normal; }
+  .admin-section-wallet .wallet-admin-deposit > div { width: 100%; }
+  .admin-section-wallet .wallet-admin-deposit > div > button { flex: 1 1 auto; }
+}

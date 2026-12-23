@@ -1,6 +1,6 @@
 const app = document.querySelector("#app");
 const toastRegion = document.querySelector("#toast-region");
-const state = { user: null, data: null, walletData: null, accountData: null, accountSection: "overview", accountPoolFilter: "active", loggedDetailReturnTab: "boloes", liveScores: {}, adminData: null, pixPayment: null, teams: [], tab: "picks", poolSection: "picks", selectedMember: null, playerProfileId: null, selectedStandingRound: null, selectedPoolRoundId: null, compareOpen: false, selectedHistory: null, historyQuery: "", selectedAdminRound: null, selectedAdminCompetition: "all", adminLists: { members: { query: "", page: 1 }, teams: { query: "", page: 1 }, tournaments: { query: "", page: 1 } }, register: false, publicCatalog: null, loggedCatalog: null, publicFilter: "active", poolSearch: "", publicDetail: null, publicDetailTab: "matches", loggedDetail: false, authVisible: false };
+const state = { user: null, data: null, walletData: null, accountData: null, accountSection: "overview", accountPoolFilter: "active", loggedDetailReturnTab: "boloes", liveScores: {}, adminData: null, pixPayment: null, teams: [], tab: "picks", poolSection: "picks", selectedMember: null, playerProfileId: null, selectedStandingRound: null, selectedPoolRoundId: null, compareOpen: false, selectedHistory: null, historyQuery: "", selectedAdminRound: null, selectedAdminCompetition: "all", adminSection: "overview", adminLists: { members: { query: "", page: 1 }, registeredMembers: { query: "", page: 1 }, teams: { query: "", page: 1 }, tournaments: { query: "", page: 1 } }, register: false, publicCatalog: null, loggedCatalog: null, publicFilter: "active", poolSearch: "", publicDetail: null, publicDetailTab: "matches", loggedDetail: false, authVisible: false };
 let stateSyncTimer = null;
 let stateSyncInProgress = false;
 let matchClockTimer = null;
@@ -530,6 +530,7 @@ async function submitAuth(event) {
       method: "POST", body: JSON.stringify(payload),
     });
     state.user = result.user;
+    state.adminSection = "overview";
     state.register = false;
     state.data = await fetchUserState();
     shownWalletActivityIds.clear();
@@ -1627,7 +1628,7 @@ function renderAdminWithdrawals() {
       ${item.adminNote ? `<small>Motivo: ${escapeText(item.adminNote)}</small>` : ""}
     </article>`;
   };
-  return `<section class="panel admin-round-panel wallet-admin-panel admin-withdrawal-panel">
+  return `<section class="panel admin-round-panel wallet-admin-panel admin-withdrawal-panel" data-admin-anchor="withdrawals">
     <div class="panel-heading"><div><h2>Saques Pix</h2><span class="subtle">Pedidos com saldo reservado. Pagamento manual pelo banco, sem transferência automática.</span></div><button class="member-action" type="button" data-wallet-admin-refresh>Atualizar</button></div>
     <div class="admin-withdrawal-body"><h3>Pendentes e em processamento (${open.length})</h3>
       ${open.length ? open.map(renderRow).join("") : '<p class="empty-note">Nenhum saque aguardando processamento.</p>'}
@@ -1739,6 +1740,7 @@ function paginateAdminList(type, entries) {
 function renderAdminListTools(type, list) {
   const labels = {
     members: { singular: "participante", search: "Buscar participante", placeholder: "Nome, e-mail ou time" },
+    registeredMembers: { singular: "participante", search: "Buscar participante", placeholder: "Nome, e-mail ou time" },
     teams: { singular: "time", search: "Buscar time", placeholder: "Nome do time" },
     tournaments: { singular: "torneio", search: "Buscar torneio", placeholder: "Nome do torneio" },
   };
@@ -1860,13 +1862,53 @@ function renderAdminRoundHero(round) {
   </section>`;
 }
 
+const adminSections = [
+  ["overview", "Visão geral"],
+  ["rounds", "Rodadas e jogos"],
+  ["competitions", "Campeonatos"],
+  ["wallet", "Carteira"],
+  ["prizes", "Premiações"],
+  ["registry", "Cadastros"],
+];
+
+function selectAdminSection(section, focusNav = false, target = "") {
+  if (state.user?.role !== "admin" || state.tab !== "admin" || !adminSections.some(([key]) => key === section)) return;
+  state.adminSection = section;
+  for (const panel of app.querySelectorAll("[data-admin-section-panel]")) {
+    panel.hidden = panel.dataset.adminSectionPanel !== section;
+  }
+  for (const button of app.querySelectorAll("[data-admin-section]")) {
+    const active = button.dataset.adminSection === section;
+    button.classList.toggle("active", active);
+    if (active) {
+      button.setAttribute("aria-current", "page");
+      if (focusNav) button.focus({ preventScroll: true });
+    } else button.removeAttribute("aria-current");
+  }
+  if (target) {
+    const panel = app.querySelector(`#admin-section-${section}`);
+    const destination = panel?.querySelector(`[data-admin-anchor="${target}"]`);
+    if (destination) {
+      destination.scrollIntoView({ block: "start" });
+      return;
+    }
+  }
+  if (focusNav) app.querySelector(".admin-section-nav")?.scrollIntoView({ block: "start" });
+}
+
+function renderAdminSection(key, content) {
+  return `<section class="admin-section-content admin-section-${key}" id="admin-section-${key}" data-admin-section-panel="${key}" aria-labelledby="admin-section-button-${key}"${state.adminSection === key ? "" : " hidden"}>${content}</section>`;
+}
+
 function renderAdmin() {
+  if (!adminSections.some(([key]) => key === state.adminSection)) state.adminSection = "overview";
   const rounds = state.adminData.rounds;
   const members = state.adminData.members;
   const tournaments = state.adminData.tournaments || [];
   const competitions = state.adminData.competitions || [];
   const paymentSettings = state.adminData.paymentSettings || {};
   const memberList = paginateAdminList("members", members);
+  const registeredMembers = paginateAdminList("registeredMembers", members);
   const teamList = paginateAdminList("teams", state.teams);
   const tournamentList = paginateAdminList("tournaments", tournaments);
   const roundFilter = state.selectedAdminCompetition;
@@ -2015,7 +2057,8 @@ function renderAdmin() {
           </div>
         </article>`;
       }).join("") || `<p class="empty-note">Nenhum campeonato de temporada cadastrado.</p>`}</div>
-    </section>
+    </section>`;
+  const weeklyPayoutSettingsPanel = `
     <section class="panel admin-round-panel">
       <div class="panel-heading"><div><h2>Premiação do bolão semanal</h2>
         <span class="subtle">Distribua o valor líquido da rodada entre as posições; os percentuais somam 100%.</span></div></div>
@@ -2095,8 +2138,9 @@ function renderAdmin() {
     </section>
     ${selected.competitionId
     ? `<section class="panel admin-round-panel">
-      <div class="panel-heading"><div><h2>Inscrições da temporada</h2><span class="subtle">Confirmação única por campeonato, exibida no painel acima.</span></div></div>
+      <div class="panel-heading"><div><h2>Inscrições da temporada</h2><span class="subtle">Confirmação única por campeonato, na aba Campeonatos.</span></div></div>
       <p class="admin-scoring-note">A inscrição e o pagamento pertencem à temporada inteira, não a esta rodada. Use a lista de solicitações do campeonato para confirmar os pagamentos.</p>
+      <div class="admin-section-link"><button class="member-action" type="button" data-admin-section-target="competitions">Abrir Campeonatos</button></div>
     </section>`
     : `<section class="panel admin-round-panel">
       <div class="panel-heading"><div><h2>Pagamentos e elegibilidade</h2><span class="subtle">${paidCount} de ${members.length} participantes confirmados · prazo: ${paymentDeadline}${selected.paymentOpen ? "" : " · encerrado"}</span></div></div>
@@ -2119,7 +2163,7 @@ function renderAdmin() {
     </section>`}` : `<section class="panel"><p class="empty-note">${rounds.length ? "Nenhuma rodada cadastrada nesta modalidade." : "Crie sua primeira rodada para começar a organizar o bolão."}</p></section>`;
   const walletMembers = members.filter((member) => !member.is_blocked);
   const walletPendingPanel = `<section class="panel admin-round-panel wallet-admin-panel">
-    <div class="panel-heading"><div><h2>Carteira dos participantes</h2><span class="subtle">Confira depósitos via Pix e adicione créditos manuais.</span></div></div>
+    <div class="panel-heading"><div><h2>Carteira dos participantes</h2><span class="subtle">Consulte os saldos e adicione créditos manuais.</span></div></div>
     <form class="admin-form wallet-manual-credit-form" id="admin-wallet-credit-form">
       <label>Participante<select name="userId" required><option value="">Selecione</option>${walletMembers.map((member) => `<option value="${member.id}">${escapeText(member.name)} · ${escapeText(member.email)}</option>`).join("")}</select></label>
       <label>Valor (R$)<input name="amount" type="number" min="1" max="1000000" step="0.01" required placeholder="Ex.: 20,00"></label>
@@ -2128,11 +2172,24 @@ function renderAdmin() {
     </form>
     <h3>Saldo de todos os participantes (${members.length})</h3>
     <div class="wallet-balance-list">${members.map((member) => `<article class="wallet-balance-row${member.is_blocked ? " member-blocked" : ""}"><span><strong>${escapeText(member.name)}${member.is_blocked ? " · Bloqueado" : ""}</strong><small>${escapeText(member.email)}</small></span><b>${formatCurrency(member.wallet_balance_cents || 0)}</b></article>`).join("") || `<p class="empty-note">Nenhum participante cadastrado.</p>`}</div>
-    <h3>Depósitos Pix aguardando aprovação (${(state.adminData.walletPendingDeposits || []).length})</h3>
+  </section>`;
+  const walletDepositPanel = `<section class="panel admin-round-panel wallet-admin-panel admin-deposit-panel" data-admin-anchor="deposits">
+    <div class="panel-heading"><div><h2>Depósitos Pix</h2><span class="subtle">Aguardando aprovação (${(state.adminData.walletPendingDeposits || []).length})</span></div></div>
     ${(state.adminData.walletPendingDeposits || []).length ? `<div class="wallet-deposit-list">${state.adminData.walletPendingDeposits.map((deposit) => `<article class="wallet-admin-deposit"><span><strong>${escapeText(deposit.name)} · ${formatCurrency(deposit.amountCents)}</strong><small>${escapeText(deposit.email)} · ${new Date(deposit.createdAt).toLocaleString("pt-BR")}</small><small>Referência: ${escapeText(deposit.paymentReference || "Não informada")}</small></span><div><button class="save-button" type="button" data-wallet-approve="${deposit.id}">Aprovar</button><button class="delete-button" type="button" data-wallet-reject="${deposit.id}">Recusar</button></div></article>`).join("")}</div>` : `<p class="empty-note">Nenhum depósito aguardando análise.</p>`}
   </section>`;
-  return `<div class="admin-dashboard">
-    ${renderAdminRoundHero(selected)}
+  const pendingDeposits = (state.adminData.walletPendingDeposits || []).length;
+  const pendingWithdrawals = (state.adminData.walletWithdrawals || []).filter(item => ["pending", "processing"].includes(item.status)).length;
+  const pendingEntries = competitions
+    .filter(competition => competition.status === "active" && competition.entryOpen)
+    .reduce((total, competition) => total + competition.participants.filter(participant => !participant.paid && !participant.blocked).length, 0);
+  const pendingItems = [
+    ["wallet", "deposits", "Depósitos aguardando aprovação", pendingDeposits],
+    ["wallet", "withdrawals", "Saques pendentes ou em processamento", pendingWithdrawals],
+    ["competitions", "", "Inscrições pendentes em temporadas abertas", pendingEntries],
+  ];
+  const overviewPanel = `
+    <section class="panel admin-overview-panel">
+      <div class="panel-heading"><div><h2>Resumo administrativo</h2>${selected ? `<span class="subtle">Rodada selecionada: ${escapeText(selected.competitionName ? `${selected.competitionName} · ${selected.name}` : selected.name)}</span>` : ""}</div></div>
     <div class="history-stats">
       <div class="stat-card"><span>Rodadas</span><strong>${rounds.length}</strong></div>
       <div class="stat-card"><span>Participantes</span><strong>${members.length}</strong></div>
@@ -2142,10 +2199,12 @@ function renderAdmin() {
       <div class="stat-card"><span>Prêmios pendentes</span><strong>${formatCurrency(pendingPrizeCents)}</strong></div>
       <div class="stat-card"><span>Prêmios já pagos</span><strong>${formatCurrency(state.adminData.totalPaidOutCents || 0)}</strong></div>
     </div>
-    ${pixPaymentPanel}
-    ${walletPendingPanel}
-    ${renderAdminWithdrawals()}
-    ${competitionPanel}
+    </section>
+    <section class="panel admin-overview-panel">
+      <div class="panel-heading"><h2>Solicitações pendentes</h2></div>
+      <div class="admin-pending-grid">${pendingItems.map(([section, target, label, count]) => `<button type="button" class="admin-pending-card${count ? " has-pending" : ""}" data-admin-section-target="${section}" data-admin-target-anchor="${target}"><span>${label}</span><strong>${count}</strong><small>Consultar</small></button>`).join("")}</div>
+    </section>`;
+  const teamPanel = `
     <section class="panel admin-round-panel">
       <div class="panel-heading"><div><h2>Times e escudos</h2><span class="subtle">${state.teams.length} time(s) disponíveis para o bolão</span><p class="team-logo-note">Cole o endereço direto de uma imagem (PNG, JPG ou SVG) para substituir o escudo com letras.</p></div></div>
       <form class="admin-form team-create-form" id="admin-create-team-form">
@@ -2162,9 +2221,12 @@ function renderAdmin() {
           <button class="save-button" type="submit">Salvar</button>
           <button class="delete-button" type="button" data-delete-team="${team.id}">Excluir</button>
         </form>`).join("") || `<p class="empty-note">${state.teams.length ? "Nenhum time corresponde à busca." : "Nenhum time cadastrado. Adicione times para liberar cadastros e partidas."}</p>`}</div>
-    </section>
-    ${tournamentPanel}
-    ${!selected ? `<section class="panel admin-round-panel"><div class="panel-heading"><div><h2>Participantes</h2><span class="subtle">${members.length} conta(s)</span></div></div>${renderAdminListTools("members", memberList)}${renderMemberList(memberList.entries, null, members.length ? "Nenhum participante corresponde à busca." : "Ainda não há participantes cadastrados.")}</section>` : ""}
+    </section>`;
+  const registryPanel = `
+    <section class="panel admin-round-panel"><div class="panel-heading"><div><h2>Participantes</h2><span class="subtle">${members.length} conta(s)</span></div></div>${renderAdminListTools("registeredMembers", registeredMembers)}${renderMemberList(registeredMembers.entries, null, members.length ? "Nenhum participante corresponde à busca." : "Ainda não há participantes cadastrados.")}</section>
+    ${teamPanel}
+    ${tournamentPanel}`;
+  const roundCreationPanel = `
     <section class="panel admin-round-panel">
       <div class="panel-heading"><div><h2>Criar nova rodada</h2><span class="subtle">No bolão semanal, a rodada anterior encerra ao criar a próxima; temporadas mantêm cada rodada independente.</span></div></div>
       <form class="admin-form" id="admin-create-round-form">
@@ -2177,9 +2239,17 @@ function renderAdmin() {
         <label>Logo do bolão semanal (opcional)<input name="logo" type="file" accept="image/png,image/jpeg,image/webp"><small>PNG, JPG ou WebP · até 500 KB. Para campeonatos longos, use a logo cadastrada no campeonato.</small></label>
         <button class="save-button" type="submit">Criar rodada</button>
       </form>
-    </section>
-    ${payoutReport}
-    ${roundList}
+    </section>`;
+  return `<div class="admin-dashboard">
+    <nav class="admin-section-nav" aria-label="Seções da administração">
+      ${adminSections.map(([key, label]) => `<button type="button" id="admin-section-button-${key}" data-admin-section="${key}" aria-controls="admin-section-${key}"${state.adminSection === key ? ' class="active" aria-current="page"' : ""}>${label}</button>`).join("")}
+    </nav>
+    ${renderAdminSection("overview", overviewPanel)}
+    ${renderAdminSection("rounds", `${renderAdminRoundHero(selected)}${roundCreationPanel}${roundList}`)}
+    ${renderAdminSection("competitions", competitionPanel)}
+    ${renderAdminSection("wallet", `${walletDepositPanel}${renderAdminWithdrawals()}${walletPendingPanel}${pixPaymentPanel}`)}
+    ${renderAdminSection("prizes", `${weeklyPayoutSettingsPanel}${payoutReport || '<section class="panel"><p class="empty-note">Nenhuma rodada disponível para o relatório de premiações.</p></section>'}`)}
+    ${renderAdminSection("registry", registryPanel)}
   </div>`;
 }
 
@@ -2797,6 +2867,12 @@ async function refreshAdmin(successMessage) {
 }
 
 function bindAdminEvents() {
+  app.querySelectorAll("[data-admin-section]").forEach(button => button.addEventListener("click", () => {
+    selectAdminSection(button.dataset.adminSection);
+  }));
+  app.querySelectorAll("[data-admin-section-target]").forEach(button => button.addEventListener("click", () => {
+    selectAdminSection(button.dataset.adminSectionTarget, true, button.dataset.adminTargetAnchor || "");
+  }));
   app.querySelector("[data-wallet-admin-refresh]")?.addEventListener("click", () => void refreshAdmin());
   for (const button of app.querySelectorAll("[data-withdrawal-claim]")) {
     button.addEventListener("click", async () => {
@@ -3291,6 +3367,7 @@ async function logout() {
     state.user = null;
     state.data = null;
     state.adminData = null;
+    state.adminSection = "overview";
     state.walletData = null;
     state.accountData = null;
     state.accountSection = "overview";
