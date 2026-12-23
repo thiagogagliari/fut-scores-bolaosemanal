@@ -1288,3 +1288,196 @@ a { color: inherit; text-decoration: none; }
 @media (max-width: 480px) {
   .public-detail-match .public-match-countdown { padding: 5px 7px; }
 }
+
+/* Etapa 5 — refinamento mobile. Mantém as regras, componentes e o desktop. */
+.nav-label-mobile, .history-mobile-label { display: none; }
+
+/* Até a largura de tablet, a barra inferior não disputa espaço com o saldo. */
+@media (max-width: 1240px) {
+  html { scroll-padding-top: 80px; scroll-padding-bottom: calc(82px + env(safe-area-inset-bottom, 0px)); }
+  .app-header {
+    height: 64px;
+    padding-inline: max(12px, env(safe-area-inset-left, 0px)) max(12px, env(safe-area-inset-right, 0px));
+    gap: 8px;
+    backdrop-filter: none;
+  }
+  .app-header .brand { flex: 0 0 auto; font-size: 19px; }
+  .header-user { flex: 0 1 auto; min-width: 0; gap: 7px; }
+  .header-user-name { min-width: 0; }
+  .header-wallet-balance { flex: 0 1 auto; min-width: 0; min-height: 44px; }
+  .header-wallet-copy { min-width: 0; }
+  .header-wallet-copy strong { font-size: 12px; white-space: normal; overflow-wrap: anywhere; }
+  .header-user .team-user-icon { flex: 0 0 auto; }
+  .header-user .icon-button { flex: 0 0 44px; width: 44px; height: 44px; }
+
+  .app-nav {
+    position: fixed;
+    z-index: 15;
+    inset: auto 0 0;
+    width: 100%;
+    max-width: none;
+    min-height: calc(65px + env(safe-area-inset-bottom, 0px));
+    padding: 5px max(6px, env(safe-area-inset-right, 0px)) calc(5px + env(safe-area-inset-bottom, 0px)) max(6px, env(safe-area-inset-left, 0px));
+    gap: 3px;
+    justify-content: space-around;
+    border: 0;
+    border-top: 1px solid #294552;
+    border-radius: 0;
+    background: #08141ef5;
+    box-shadow: 0 -8px 26px #0006;
+    backdrop-filter: blur(16px);
+    overflow: visible;
+  }
+  .app-nav button {
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: 54px;
+    padding: 5px 2px;
+    gap: 4px;
+    flex-direction: column;
+    border-radius: 9px;
+    text-align: center;
+    color: #9eafbd;
+  }
+  .app-nav button .nav-icon { width: 22px; height: 22px; }
+  .app-nav button .nav-label { display: none; }
+  .app-nav button .nav-label-mobile { display: block; font-size: 10px; line-height: 1.2; overflow-wrap: anywhere; }
+  .app-nav button.active { color: #7ff2ae; background: #10372d; box-shadow: inset 0 2px var(--green); }
+  .app-nav button:focus-visible { outline-offset: -2px; }
+  #app > .app-header + .page-wrap { padding-bottom: 0; margin-bottom: 24px; }
+  #app > .app-header ~ .footer { padding-bottom: calc(84px + env(safe-area-inset-bottom, 0px)); }
+  .toast-region { top: 72px; right: 12px; }
+  .toast { max-width: min(380px, calc(100vw - 24px)); }
+}
+
+/* Conteúdo de uma coluna, alvos de toque e campos sem zoom automático no iOS. */
+@media (max-width: 800px) {
+  .page-wrap { min-width: 0; }
+  .content-grid > *, .account-page > *, .panel-heading > div, .round-hero-main > div, .public-standing-info { min-width: 0; }
+  .round-hero { height: auto; grid-template-columns: minmax(0, 1fr); align-items: start; }
+  .round-hero .fee-card { position: static; inset: auto; transform: none; align-self: start; }
+  .round-hero h1, .round-alert, .fee-total, .wallet-balance strong { overflow-wrap: anywhere; }
+  .fee-head { flex-wrap: wrap; }
+
+  .account-tabs button, .logged-pool-filters button, .public-filters button,
+  .public-detail-tabs button, .account-pool-actions button, .logged-pool-action, .logged-pool-detail-action,
+  .wallet-balance .member-action, .account-balance .save-button,
+  .wallet-pix-details .member-action, .wallet-deposit-form button, .wallet-withdrawal-form button,
+  .profile-form button, .history-search button, .account-section-title .member-action {
+    min-height: 44px;
+  }
+  .public-detail-tabs { position: sticky; top: 72px; z-index: 5; }
+  .public-detail-tabs button { flex: 1 1 0; min-width: 0; font-size: 12px; padding-inline: 6px; }
+  .public-round-filter select, .pool-round-picker select, .standing-round-picker select,
+  .logged-pool-search input, .history-search input,
+  .auth-card .field input, .auth-card .field select, .profile-form input,
+  .wallet-deposit-form input, .wallet-withdrawal-form input:not([type=checkbox]),
+  .wallet-manual-credit-form input, .wallet-manual-credit-form select,
+  .admin-withdrawal-form input:not([type=checkbox]) {
+    min-width: 0;
+    min-height: 44px;
+    font-size: 16px;
+  }
+
+  /* A tabela pública tem quatro filhos: colocação, escudo, participante e pontos. */
+  .public-standing-row { grid-template-columns: 22px 26px minmax(0,1fr) minmax(48px,auto); gap: 8px; }
+  .public-standing-info { display: grid; gap: 4px; overflow-wrap: anywhere; }
+  .public-standing-info > strong { font-size: 13px; line-height: 1.3; }
+  .public-standing-info > small, .public-standing-prize { grid-column: auto; text-align: left; font-size: 11px; line-height: 1.4; }
+  .public-standing-prize { color: #aeb9c8; }
+  .public-standing-prize strong { color: #8df0b3; }
+  .public-standing-row > b { font-size: 13px; white-space: nowrap; }
+  .standing-row { grid-template-columns: 24px 32px minmax(0,1fr) minmax(40px,auto) 44px; gap: 7px; }
+  .history-round-standings .standing-row { grid-template-columns: 24px 32px minmax(0,1fr) minmax(36px,auto); }
+  .standing-copy strong, .standing-copy small { white-space: normal; overflow-wrap: anywhere; }
+  .standing-copy small { line-height: 1.4; }
+  .standing-points { font-size: 16px; }
+  .standing-points small { display: block; margin-left: 0; }
+  .compare-button { width: 44px; height: 44px; }
+  .compare-dialog-close { width: 44px; height: 44px; }
+
+  .wallet-deposit-panel, .wallet-history-panel { min-width: 0; padding: 12px; }
+  .wallet-transaction-list .wallet-transaction { display: grid; grid-template-columns: 30px minmax(0,1fr) auto; gap: 8px; align-items: start; font-size: 13px; }
+  .wallet-transaction-icon { width: 30px; height: 30px; }
+  .wallet-transaction-list .wallet-transaction > div, .wallet-deposit-row > span { min-width: 0; overflow-wrap: anywhere; }
+  .wallet-transaction-list .wallet-transaction > b { font-size: 12px; white-space: normal; overflow-wrap: anywhere; max-width: 29vw; text-align: right; }
+  .wallet-deposit-row .wallet-status, .wallet-withdrawal-row .wallet-status { flex: 0 1 auto; min-width: 0; max-width: 45%; white-space: normal; overflow-wrap: anywhere; text-align: center; }
+  .wallet-withdrawal-form .withdrawal-check, .admin-withdrawal-form .withdrawal-check { min-height: 44px; }
+  .withdrawal-check input { width: 20px; height: 20px; }
+  .wallet-pix-details img { max-width: 100%; height: auto; aspect-ratio: 1; }
+  .public-pool-info h3, .public-detail-hero h1, .account-pool-top h3 { overflow-wrap: anywhere; }
+  .round-result-team > strong { max-width: 100%; white-space: normal; overflow-wrap: anywhere; text-align: center; }
+}
+
+@media (max-width: 760px) {
+  .public-detail-tabs, .logged-public-detail .public-detail-tabs { top: 62px; }
+}
+
+/* Histórico legível em vez de cinco colunas apertadas. */
+@media (max-width: 640px) {
+  .header-user-name { display: none; }
+  .header-wallet-balance { padding-inline: 7px; }
+  .wallet-deposit-form, .wallet-manual-credit-form { grid-template-columns: minmax(0,1fr); }
+  .account-metric strong, .stat-card strong { overflow-wrap: anywhere; }
+  .history-stats { margin-top: 0; }
+  .history-table .history-header { display: none; }
+  .history-table .history-select {
+    grid-template-columns: repeat(3,minmax(0,1fr));
+    gap: 10px 8px;
+    width: 100%;
+    padding: 14px;
+    font-size: 14px;
+    line-height: 1.4;
+    align-items: stretch;
+  }
+  .history-select > span { min-width: 0; overflow-wrap: anywhere; }
+  .history-select .history-round-name, .history-select .history-payout { grid-column: 1 / -1; }
+  .history-select .history-round-name > strong { font-size: 15px; }
+  .history-select .history-mobile-label { display: block; color: #aeb9c8; font-size: 11px; font-weight: 400; margin-bottom: 4px; }
+  .history-select > span:nth-child(2), .history-select > span:nth-child(3), .history-select > span:nth-child(4) {
+    padding: 8px;
+    border: 1px solid #253d4c;
+    border-radius: 8px;
+    background: #0b1824;
+  }
+  .history-select .history-payout { padding-top: 10px; border-top: 1px solid #263b4b; }
+  .history-table .history-select small { font-size: 11px; line-height: 1.45; }
+  .history-table .history-select.selected { box-shadow: inset 3px 0 var(--green); }
+  .history-detail > .panel-heading { align-items: flex-start; flex-direction: column; }
+  .history-match > *, .history-match strong { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+  .public-pool-action { min-height: 44px; text-align: center; }
+  .public-login-link, .public-register-link { min-height: 44px; }
+}
+
+/* Os campos de gols ocupam exatamente suas colunas; o placar ao vivo tem 3. */
+@media (max-width: 480px) {
+  .match-row:not(.match-row-started) { grid-template-columns: minmax(0,1fr) 44px 14px 44px minmax(0,1fr); gap: 4px; }
+  .match-row.match-row-started { grid-template-columns: minmax(0,1fr) auto minmax(0,1fr); gap: 5px; }
+  .match-row .score-input { width: 44px; height: 44px; font-size: 18px; }
+  .match-row .team { font-size: 11px; }
+  .match-row .team-name { line-height: 1.25; }
+  .match-live-score > strong { font-style: normal; }
+  .public-standing-row { gap: 6px; }
+  .public-standing-info > strong { font-size: 12px; }
+  .public-standing-row > b { font-size: 12px; }
+  .public-detail-match .public-match-countdown { max-width: min(142px, 34vw); }
+  .account-tabs { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .account-tabs button { font-size: 12px; }
+  .public-header { gap: 8px; padding-inline: 12px; }
+  .public-header-actions { gap: 5px; }
+}
+@media (max-width: 360px) {
+  .app-header .brand, .public-header .brand { font-size: 16px; }
+  .header-user { gap: 4px; }
+  .header-wallet-icon { display: none; }
+  .header-wallet-copy strong { font-size: 11px; }
+  .header-user .team-user-icon { width: 30px; }
+  .header-user .avatar-crest { width: 29px; height: 33px; }
+  .match-row:not(.match-row-started) { gap: 3px; grid-template-columns: minmax(0,1fr) 40px 12px 40px minmax(0,1fr); }
+  .match-row .score-input { width: 40px; }
+  .public-header-actions .public-login-link, .public-header-actions .public-register-link { font-size: 10px; padding-inline: 8px; }
+}
+@media (max-width: 1240px) and (prefers-reduced-motion: reduce) {
+  .app-nav button .nav-icon svg, .header-wallet-balance, .match-card, .primary-button { transition: none; }
+  .match-card:hover, .header-wallet-balance:hover, .app-nav button:hover .nav-icon svg { transform: none; }
+}

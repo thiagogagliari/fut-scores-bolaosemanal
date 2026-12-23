@@ -1562,7 +1562,7 @@ function renderHistory() {
     </form>
     <span class="history-list-hint">${historyListHint}</span></div>
     ${visibleHistory.length ? `<div class="history-row history-header"><strong>Rodada</strong><strong>Seus pontos</strong><strong>Posição</strong><strong>Placar exato</strong><strong>Prêmios pagos</strong></div>${visibleHistory.map((round) => `<button class="history-row history-select${active?.id === round.id ? " selected" : ""}" type="button" data-history-round="${round.id}" aria-pressed="${active?.id === round.id}">
-      <span><strong>${escapeText(round.name)}</strong><small>${escapeText(round.dateRange)} · prêmio total ${formatCurrency(round.prizePoolCents || 0)}</small></span><span>${round.points} pts</span><span>#${round.rank || "—"}</span><span class="exact-count">${round.exact} exato(s)</span><span class="history-payout">${formatCurrency(round.paidOutCents || 0)}${round.payouts?.length ? `<small>${round.payouts.map((payout) => `${escapeText(payout.name)} · ${formatCurrency(payout.amountCents)}`).join("<br>")}</small>` : ""}</span>
+      <span class="history-round-name"><strong>${escapeText(round.name)}</strong><small>${escapeText(round.dateRange)} · prêmio total ${formatCurrency(round.prizePoolCents || 0)}</small></span><span><span class="history-mobile-label">Seus pontos</span>${round.points} pts</span><span><span class="history-mobile-label">Posição</span>#${round.rank || "—"}</span><span class="exact-count"><span class="history-mobile-label">Placar exato</span>${round.exact} exato(s)</span><span class="history-payout"><span class="history-mobile-label">Prêmios pagos</span>${formatCurrency(round.paidOutCents || 0)}${round.payouts?.length ? `<small>${round.payouts.map((payout) => `${escapeText(payout.name)} · ${formatCurrency(payout.amountCents)}`).join("<br>")}</small>` : ""}</span>
     </button>`).join("")}` : `<p class="empty-note">${query ? "Nenhuma rodada encontrada para esta pesquisa." : "Suas rodadas encerradas vão aparecer aqui."}</p>`}</section>
   ${active ? `<section class="panel history-detail"><div class="panel-heading"><div><h2>Detalhe completo</h2><span class="subtle">${escapeText(active.name)} · ${escapeText(active.dateRange)} · prêmio total ${formatCurrency(active.prizePoolCents || 0)}</span></div><span class="history-round-payout">Pago aos campeões: <strong>${formatCurrency(active.paidOutCents || 0)}</strong></span></div>
     <section class="history-round-standings"><h3>Classificação desta rodada</h3>
@@ -2104,6 +2104,7 @@ function renderApp() {
     ...(isAdmin ? [["wallet", `<svg viewBox="0 0 24 24" focusable="false"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 9h18m-5 5h2"/></svg>`, "Carteira"]] : [["account", `<svg viewBox="0 0 24 24" focusable="false"><circle cx="12" cy="8" r="4"/><path d="M4 21v-2a8 8 0 0 1 16 0v2"/></svg>`, "Minha conta"]]),
     ...(isAdmin ? [["admin", `<svg viewBox="0 0 24 24" focusable="false"><path d="M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8Z"/><path d="m19.4 15 .1.1 1.4 1.1-1.4 2.4-1.7-.7a8 8 0 0 1-1.6.9l-.3 1.8h-2.8l-.3-1.8a8 8 0 0 1-1.6-.9l-1.7.7-1.4-2.4 1.4-1.1a7 7 0 0 1 0-1.9l-1.4-1.1 1.4-2.4 1.7.7a8 8 0 0 1 1.6-.9l.3-1.8h2.8l.3 1.8a8 8 0 0 1 1.6.9l1.7-.7 1.4 2.4-1.4 1.1a7 7 0 0 1 0 1.8Z"/></svg>`, "Administração"]] : []),
   ];
+  const mobileNavLabels = { picks: "Palpites", boloes: "Bolões", ranking: "Ranking", history: "Histórico", account: "Conta", wallet: "Carteira", admin: "Admin" };
   const highlightedNav = !isAdmin && activeNav === "wallet" ? "account" : activeNav;
   const headerWalletBalance = Number(
     state.data?.walletBalanceCents ?? state.walletData?.balanceCents ?? 0,
@@ -2113,7 +2114,7 @@ function renderApp() {
       <a class="brand" href="/">FUT<span>//</span>SCORES</a>
       <nav class="app-nav" aria-label="Navegação principal">
         ${navItems.map(([tab, icon, label]) => `<button data-tab="${tab}" class="${highlightedNav === tab ? "active" : ""}" aria-label="${label}" title="${label}" ${highlightedNav === tab ? 'aria-current="page"' : ""}>
-          <span class="nav-icon" aria-hidden="true">${icon}</span><span class="nav-label">${label}</span>
+          <span class="nav-icon" aria-hidden="true">${icon}</span><span class="nav-label">${label}</span><span class="nav-label-mobile" aria-hidden="true">${mobileNavLabels[tab] || label}</span>
         </button>`).join("")}
       </nav>
       <div class="header-user">
