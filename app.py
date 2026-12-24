@@ -3833,6 +3833,16 @@ def make_state(
 def make_admin_state() -> dict[str, object]:
     with connect_db() as db:
         rounds = db.execute("SELECT * FROM rounds ORDER BY id DESC").fetchall()
+        # Mesma identificação de temporada usada pelo catálogo público e
+        # pelo histórico. Não altera dados nem o estado dos bolões antigos.
+        weekly_first_kickoffs = {
+            row["round_id"]: row["first_kickoff"]
+            for row in db.execute(
+                """SELECT m.round_id, MIN(julianday(m.starts_at)) AS first_kickoff
+                   FROM matches m JOIN rounds r ON r.id = m.round_id
+                   WHERE r.competition_id IS NULL GROUP BY m.round_id"""
+            )
+        }
         payment_settings = get_pix_payment_settings(db)
         tournaments = [
             {"id": row["id"], "name": row["name"]}
@@ -4003,6 +4013,11 @@ def make_admin_state() -> dict[str, object]:
                     "id": round_row["id"],
                     "name": round_row["name"],
                     "dateRange": round_row["date_range"],
+                    "seasonYear": (
+                        catalog_text_year(competition["season"]) if competition
+                        else weekly_catalog_season(round_row["date_range"], round_row["name"],
+                                                   weekly_first_kickoffs.get(round_row["id"]))
+                    ),
                     "status": round_row["status"],
                     "prizeCents": (
                         competition["entry_fee_cents"]
@@ -4196,6 +4211,7 @@ def make_admin_state() -> dict[str, object]:
                     "id": competition["id"],
                     "name": competition["name"],
                     "season": competition["season"],
+                    "seasonYear": catalog_text_year(competition["season"]),
                     "roundCount": competition["round_count"],
                     "status": competition["status"],
                     "entryFeeCents": competition["entry_fee_cents"],
@@ -4224,6 +4240,7 @@ def make_admin_state() -> dict[str, object]:
                 }
             )
         return {
+            "currentSeason": current_catalog_season(),
             "rounds": rounds_data,
             "tournaments": tournaments,
             "competitions": competitions_data,

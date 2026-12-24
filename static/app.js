@@ -1,6 +1,6 @@
 const app = document.querySelector("#app");
 const toastRegion = document.querySelector("#toast-region");
-const state = { user: null, data: null, walletData: null, accountData: null, accountSection: "overview", agendaFilter: "all", accountPoolFilter: "active", loggedDetailReturnTab: "boloes", liveScores: {}, adminData: null, pixPayment: null, teams: [], tab: "picks", poolSection: "picks", selectedMember: null, playerProfileId: null, selectedStandingRound: null, rankingKind: null, rankingSeason: null, selectedPoolRoundId: null, compareOpen: false, selectedHistory: null, historyQuery: "", historyParticipation: "mine", historySeason: null, historyPoolFilter: "all", historyPage: 1, selectedAdminRound: null, selectedAdminCompetition: "all", adminSection: "overview", adminLists: { members: { query: "", page: 1 }, registeredMembers: { query: "", page: 1 }, teams: { query: "", page: 1 }, tournaments: { query: "", page: 1 } }, register: false, publicCatalog: null, loggedCatalog: null, publicFilter: "active", catalogSeason: null, poolSearch: "", publicDetail: null, publicDetailTab: "matches", loggedDetail: false, authVisible: false };
+const state = { user: null, data: null, walletData: null, accountData: null, accountSection: "overview", agendaFilter: "all", accountPoolFilter: "active", loggedDetailReturnTab: "boloes", liveScores: {}, adminData: null, pixPayment: null, teams: [], tab: "picks", poolSection: "picks", selectedMember: null, playerProfileId: null, selectedStandingRound: null, rankingKind: null, rankingSeason: null, selectedPoolRoundId: null, compareOpen: false, selectedHistory: null, historyQuery: "", historyParticipation: "mine", historySeason: null, historyPoolFilter: "all", historyPage: 1, selectedAdminRound: null, selectedAdminCompetition: "all", adminSeason: null, adminSection: "overview", adminLists: { members: { query: "", page: 1 }, registeredMembers: { query: "", page: 1 }, teams: { query: "", page: 1 }, tournaments: { query: "", page: 1 } }, register: false, publicCatalog: null, loggedCatalog: null, publicFilter: "active", catalogSeason: null, poolSearch: "", publicDetail: null, publicDetailTab: "matches", loggedDetail: false, authVisible: false };
 let stateSyncTimer = null;
 let stateSyncInProgress = false;
 let matchClockTimer = null;
@@ -655,6 +655,7 @@ async function submitAuth(event) {
     });
     state.user = result.user;
     state.adminSection = "overview";
+    resetAdminSeason();
     state.register = false;
     state.selectedPoolRoundId = null;
     state.manualCreditAttempt = null;
@@ -786,10 +787,7 @@ function bindPhoneMask(root) {
 
 function renderRoundHero() {
   if (state.user.role === "admin") {
-    const rounds = state.adminData?.rounds || [];
-    const selected = rounds.find((round) => round.id === state.selectedAdminRound)
-      || rounds.find((round) => round.status === "active")
-      || rounds[0];
+    const { selected } = adminRoundSelection(adminSeasonView());
     return renderAdminRoundHero(selected);
   }
   const round = state.data.round;
@@ -2597,35 +2595,97 @@ function renderAdminSection(key, content) {
   return `<section class="admin-section-content admin-section-${key}" id="admin-section-${key}" data-admin-section-panel="${key}" aria-labelledby="admin-section-button-${key}"${state.adminSection === key ? "" : " hidden"}>${content}</section>`;
 }
 
-function renderAdmin() {
-  if (!adminSections.some(([key]) => key === state.adminSection)) state.adminSection = "overview";
-  const rounds = state.adminData.rounds;
-  const members = state.adminData.members;
-  const tournaments = state.adminData.tournaments || [];
-  const competitions = state.adminData.competitions || [];
-  const paymentSettings = state.adminData.paymentSettings || {};
-  const memberList = paginateAdminList("members", members);
-  const registeredMembers = paginateAdminList("registeredMembers", members);
-  const teamList = paginateAdminList("teams", state.teams);
-  const tournamentList = paginateAdminList("tournaments", tournaments);
-  const roundFilter = state.selectedAdminCompetition;
-  const filteredRounds = roundFilter === "weekly"
-    ? rounds.filter((round) => !round.competitionId)
-    : roundFilter.startsWith("competition:")
-      ? rounds.filter((round) => round.competitionId === Number(roundFilter.slice("competition:".length)))
-      : rounds;
+function adminCompetitionSeason(competition, current) {
+  return extractCatalogYear(competition.seasonYear) || extractCatalogYear(competition.season)
+    || (competition.status === "active" ? current : "unknown");
+}
+
+function adminSeasonView() {
+  const data = state.adminData || {};
+  const current = extractCatalogYear(data.currentSeason) || currentUserSeason();
+  const allRounds = data.rounds || [];
+  const allCompetitions = data.competitions || [];
+  const competitionYears = new Map(allCompetitions.map(item => [item.id, adminCompetitionSeason(item, current)]));
+  // Todas as rodadas pertencem à temporada do campeonato, inclusive após a virada do ano.
+  const roundYear = round => competitionYears.get(round.competitionId) || roundSeasonKey(round, current);
+  const seasons = [...new Set([current, "2026", ...allRounds.map(roundYear), ...competitionYears.values()])]
+    .sort((a, b) => a === "unknown" ? 1 : b === "unknown" ? -1 : Number(b) - Number(a));
+  const selected = seasons.includes(state.adminSeason) ? state.adminSeason : current;
+  return {
+    current, seasons, selected, roundYear,
+    rounds: allRounds.filter(round => roundYear(round) === selected),
+    competitions: allCompetitions.filter(item => competitionYears.get(item.id) === selected),
+  };
+}
+
+function resetAdminSeason() {
+  state.adminSeason = null;
+  state.selectedAdminRound = null;
+  state.selectedAdminCompetition = "all";
+}
+
+function selectAdminSeason(season) {
+  const view = adminSeasonView();
+  if (!view.seasons.includes(season)) return false;
+  state.adminSeason = season === view.current ? null : season;
+  state.selectedAdminRound = null;
+  state.selectedAdminCompetition = "all";
+  state.adminLists.members.page = 1;
+  return true;
+}
+
+function adminRoundSelection(view) {
+  const modeOptions = ["all", "weekly", ...view.competitions
+    .filter(item => item.rounds?.length).map(item => `competition:${item.id}`)];
+  const roundFilter = modeOptions.includes(state.selectedAdminCompetition)
+    ? state.selectedAdminCompetition : "all";
+  state.selectedAdminCompetition = roundFilter;
+  const filteredRounds = view.rounds.filter(round => {
+    if (roundFilter === "weekly") return !round.competitionId;
+    if (roundFilter.startsWith("competition:")) {
+      return round.competitionId === Number(roundFilter.slice("competition:".length));
+    }
+    return true;
+  });
   const orderedFilteredRounds = filteredRounds.slice().sort((a, b) => {
     if (a.competitionId && b.competitionId) {
       return (a.competitionRoundNumber || 0) - (b.competitionRoundNumber || 0) || a.id - b.id;
     }
     return b.id - a.id;
   });
-  const selected = filteredRounds.find((round) => round.id === state.selectedAdminRound)
-    || filteredRounds.find((round) => round.status === "active")
+  const selected = filteredRounds.find(round => round.id === state.selectedAdminRound)
+    || (roundFilter.startsWith("competition:") ? orderedFilteredRounds : filteredRounds).find(round => round.status === "active")
     || (roundFilter.startsWith("competition:")
-      ? orderedFilteredRounds[orderedFilteredRounds.length - 1]
-      : orderedFilteredRounds[0]);
-  if (selected) state.selectedAdminRound = selected.id;
+      ? orderedFilteredRounds[orderedFilteredRounds.length - 1] : orderedFilteredRounds[0]);
+  state.selectedAdminRound = selected?.id ?? null;
+  return { roundFilter, orderedFilteredRounds, selected };
+}
+
+function adminSeasonFinancials(view) {
+  // Inscrições e comissões dos campeonatos são cobradas uma só vez.
+  const weekly = view.rounds.filter(round => !round.competitionId);
+  const total = (items, field) => items.reduce((sum, item) => sum + Number(item[field] || 0), 0);
+  return {
+    collectedCents: total(weekly, "totalCollectedCents") + total(view.competitions, "grossCents"),
+    adminFeesCents: total(weekly, "adminFeeCents") + total(view.competitions, "adminFeeCents"),
+    paidOutCents: total(view.rounds, "paidOutCents"),
+  };
+}
+
+function renderAdmin() {
+  if (!adminSections.some(([key]) => key === state.adminSection)) state.adminSection = "overview";
+  const seasonView = adminSeasonView();
+  const { rounds, competitions } = seasonView;
+  const finances = adminSeasonFinancials(seasonView);
+  const seasonLabel = catalogSeasonName(seasonView.selected);
+  const members = state.adminData.members;
+  const tournaments = state.adminData.tournaments || [];
+  const paymentSettings = state.adminData.paymentSettings || {};
+  const memberList = paginateAdminList("members", members);
+  const registeredMembers = paginateAdminList("registeredMembers", members);
+  const teamList = paginateAdminList("teams", state.teams);
+  const tournamentList = paginateAdminList("tournaments", tournaments);
+  const { roundFilter, orderedFilteredRounds, selected } = adminRoundSelection(seasonView);
   const paidCount = selected ? selected.paidUserIds.length : 0;
   const unpaidPickers = selected
     ? selected.participants.filter((member) => member.hasPicks && !member.paid)
@@ -2650,14 +2710,14 @@ function renderAdmin() {
     : selected?.matches.length && selected.matches.every((match) => match.cancelled)
       ? "nenhum jogo válido nesta rodada"
       : "primeiro jogo ainda não cadastrado";
-  const payoutReport = reportRounds.length ? `
+  const payoutReport = `
     <section class="panel admin-round-panel payout-report">
-      <div class="panel-heading"><div><h2>Relatório financeiro do bolão</h2><span class="subtle">Valores efetivamente entregues aos campeões</span></div></div>
+      <div class="panel-heading"><div><h2>Relatório financeiro do bolão</h2><span class="subtle">${escapeText(seasonLabel)} · valores efetivamente entregues aos campeões</span></div></div>
       <div class="payout-report-totals">
-        <span>Arrecadado em todas as rodadas <strong>${formatCurrency(state.adminData.totalCollectedCents || 0)}</strong></span>
-        <span>Minha comissão (10% semanal · 15% longo) <strong>${formatCurrency(state.adminData.totalAdminFeesCents || 0)}</strong></span>
+        <span>Arrecadado na temporada <strong>${formatCurrency(finances.collectedCents)}</strong></span>
+        <span>Minha comissão (10% semanal · 15% longo) <strong>${formatCurrency(finances.adminFeesCents)}</strong></span>
         <span>Premiações pendentes <strong>${formatCurrency(pendingPrizeCents)}</strong></span>
-        <span>Prêmios efetivamente pagos <strong>${formatCurrency(state.adminData.totalPaidOutCents || 0)}</strong></span>
+        <span>Prêmios efetivamente pagos <strong>${formatCurrency(finances.paidOutCents)}</strong></span>
       </div>
       <div class="payout-report-list">${reportRounds.map((round) => `<article class="payout-report-round">
         <div class="payout-report-round-heading"><strong>${escapeText(round.competitionName ? `${round.competitionName} · ${round.competitionSeason} · ${round.name}` : round.name)}</strong><span>${escapeText(round.dateRange)}</span></div>
@@ -2670,8 +2730,8 @@ function renderAdmin() {
           <span class="payout-confirm-state">${winner.paidCents ? `Pago ${formatCurrency(winner.paidCents)}` : "Não pago"}</span>
           <input type="checkbox" data-payout="${winner.userId}" data-payout-round="${round.id}" aria-label="Marcar prêmio de ${escapeText(winner.name)} como pago" ${winner.paidAt ? "checked" : ""}>
         </label>`).join("")}</div>` : `<p class="payout-report-empty">${round.status === "active" ? "Rodada em andamento." : "Sem campeões elegíveis com resultados completos."}</p>`}
-      </article>`).join("")}</div>
-    </section>` : "";
+      </article>`).join("") || `<p class="empty-note">Nenhuma rodada disponível para o relatório de premiações nesta temporada.</p>`}</div>
+    </section>`;
   const pixPaymentPanel = `
     <section class="panel admin-round-panel">
       <div class="panel-heading"><div><h2>Pagamento do bolão via Pix</h2>
@@ -2714,7 +2774,7 @@ function renderAdmin() {
         <span class="subtle">Uma inscrição por pessoa cobre todas as rodadas. Os jogos só aparecem após a confirmação.</span></div></div>
       <form class="admin-form competition-create-form" id="admin-create-competition-form">
         <label>Campeonato<input name="name" required maxlength="80" placeholder="Campeonato Brasileiro"></label>
-        <label>Temporada<input name="season" required maxlength="40" placeholder="2027"></label>
+        <label>Temporada<input name="season" required maxlength="40" value="${seasonView.selected === "unknown" ? "" : escapeText(seasonView.selected)}" placeholder="${seasonView.current}"></label>
         <label>Número de rodadas<input name="roundCount" type="number" min="1" max="100" step="1" required value="38"></label>
         <label>Inscrição única por temporada (R$)<input name="entryFee" type="number" min="0" max="1000000" step="0.01" required value="50.00"></label>
         <label>Percentuais do prêmio líquido (somam 100%)<input name="payoutPercentages" required value="60,30,10" placeholder="60,30,10"></label>
@@ -2753,7 +2813,7 @@ function renderAdmin() {
               : `<p class="empty-note">Ainda não há solicitações de participação.</p>`}
           </div>
         </article>`;
-      }).join("") || `<p class="empty-note">Nenhum campeonato de temporada cadastrado.</p>`}</div>
+      }).join("") || `<p class="empty-note">Nenhum campeonato cadastrado nesta temporada.</p>`}</div>
     </section>`;
   const weeklyPayoutSettingsPanel = `
     <section class="panel admin-round-panel">
@@ -2765,7 +2825,7 @@ function renderAdmin() {
       </form>
       <p class="admin-scoring-note">Em rodadas semanais, 10% do total arrecadado é a comissão do administrador; o restante é distribuído conforme estas posições. Cada rodada guarda a distribuição usada ao ser criada.</p>
     </section>`;
-  const roundList = selected ? `
+  const roundPicker = `
     <section class="panel admin-round-panel">
       <div class="panel-heading admin-round-picker-heading"><div><h2>Configurar rodada</h2><span class="subtle">Filtre o campeonato ou bolão semanal e escolha qual rodada administrar.</span></div>
         <div class="admin-round-tools">
@@ -2777,7 +2837,8 @@ function renderAdmin() {
     return `<option value="${filterValue}" ${roundFilter === filterValue ? "selected" : ""}>${escapeText(competition.name)} · ${escapeText(competition.season)}</option>`;
   }).join("")}
           </select></label>
-          <label>Rodada<select class="admin-round-select" id="admin-round-select" aria-label="Escolher rodada">
+          <label>Rodada<select class="admin-round-select" id="admin-round-select" aria-label="Escolher rodada" ${selected ? "" : "disabled"}>
+            ${selected ? "" : '<option value="">Nenhuma rodada disponível</option>'}
             ${orderedFilteredRounds.map((round) => {
     const label = round.competitionId && round.competitionRoundNumber
       ? `Rodada ${round.competitionRoundNumber} · ${round.name}`
@@ -2787,7 +2848,7 @@ function renderAdmin() {
           </select></label>
         </div>
       </div>
-      <form class="admin-form admin-round-form" id="admin-round-form">
+      ${selected ? `<form class="admin-form admin-round-form" id="admin-round-form">
         <label>Nome da rodada<input name="name" maxlength="50" required value="${escapeText(selected.name)}"></label>
         <label>Período (inclua o ano)<input name="dateRange" maxlength="50" required value="${escapeText(selected.dateRange)}" placeholder="17/10/2027 a 18/10/2027"></label>
         ${selected.competitionId
@@ -2797,8 +2858,9 @@ function renderAdmin() {
         <label>Status<select name="status"><option value="active" ${selected.status === "active" ? "selected" : ""}>Em andamento</option><option value="finished" ${selected.status === "finished" ? "selected" : ""}>Encerrada</option></select></label>
         <button class="save-button" type="submit">Salvar rodada</button>
         <button class="delete-button" type="button" data-delete-round="${selected.id}">Excluir rodada</button>
-      </form>
-    </section>
+      </form>` : `<p class="empty-note">${rounds.length ? "Nenhuma rodada cadastrada nesta modalidade." : "Crie sua primeira rodada nesta temporada para começar a organizar o bolão."}</p>`}
+    </section>`;
+  const roundList = selected ? `
     <section class="panel admin-round-panel">
       <div class="panel-heading"><div><h2>Partidas de ${escapeText(selected.name)}</h2><span class="subtle">${selected.matches.length} partida(s) cadastrada(s)</span></div></div>
       <p class="admin-scoring-note">Registre o placar ao fim dos 90 minutos (ou 120 com prorrogação). Não inclua gols da disputa por pênaltis; o resultado da partida conta como empate.</p>
@@ -2857,7 +2919,7 @@ function renderAdmin() {
       </div>` : `<p class="payment-alert payment-alert-clear">Nenhum participante com palpites está aguardando confirmação de pagamento.</p>`}
       ${renderAdminListTools("members", memberList)}
       ${renderMemberList(memberList.entries, selected, members.length ? "Nenhum participante corresponde à busca." : "Ainda não há participantes cadastrados.")}
-    </section>`}` : `<section class="panel"><p class="empty-note">${rounds.length ? "Nenhuma rodada cadastrada nesta modalidade." : "Crie sua primeira rodada para começar a organizar o bolão."}</p></section>`;
+    </section>`}` : "";
   const walletMembers = members.filter((member) => !member.is_blocked);
   const walletPendingPanel = `<section class="panel admin-round-panel wallet-admin-panel">
     <div class="panel-heading"><div><h2>Carteira dos participantes</h2><span class="subtle">Consulte os saldos e adicione créditos manuais.</span></div></div>
@@ -2886,15 +2948,15 @@ function renderAdmin() {
   ];
   const overviewPanel = `
     <section class="panel admin-overview-panel">
-      <div class="panel-heading"><div><h2>Resumo administrativo</h2>${selected ? `<span class="subtle">Rodada selecionada: ${escapeText(selected.competitionName ? `${selected.competitionName} · ${selected.name}` : selected.name)}</span>` : ""}</div></div>
+      <div class="panel-heading"><div><h2>Resumo administrativo</h2><span class="subtle">${escapeText(seasonLabel)}</span>${selected ? `<span class="subtle">Rodada selecionada: ${escapeText(selected.competitionName ? `${selected.competitionName} · ${selected.name}` : selected.name)}</span>` : ""}</div></div>
     <div class="history-stats">
       <div class="stat-card"><span>Rodadas</span><strong>${rounds.length}</strong></div>
-      <div class="stat-card"><span>Participantes</span><strong>${members.length}</strong></div>
+      <div class="stat-card"><span>Contas cadastradas (total)</span><strong>${members.length}</strong></div>
       <div class="stat-card"><span>Partidas na rodada</span><strong>${selected ? selected.matches.length : 0}</strong></div>
       <div class="stat-card"><span>${selected?.competitionId ? "Arrecadado na temporada" : "Arrecadado nesta rodada"}</span><strong>${formatCurrency(selected?.competitionId ? selected.competitionGrossCents || 0 : selected?.totalCollectedCents || 0)}</strong></div>
-      <div class="stat-card"><span>Minha comissão acumulada</span><strong>${formatCurrency(state.adminData.totalAdminFeesCents || 0)}</strong></div>
+      <div class="stat-card"><span>Minha comissão na temporada</span><strong>${formatCurrency(finances.adminFeesCents)}</strong></div>
       <div class="stat-card"><span>Prêmios pendentes</span><strong>${formatCurrency(pendingPrizeCents)}</strong></div>
-      <div class="stat-card"><span>Prêmios já pagos</span><strong>${formatCurrency(state.adminData.totalPaidOutCents || 0)}</strong></div>
+      <div class="stat-card"><span>Prêmios já pagos</span><strong>${formatCurrency(finances.paidOutCents)}</strong></div>
     </div>
     </section>
     <section class="panel admin-overview-panel">
@@ -2928,7 +2990,7 @@ function renderAdmin() {
       <div class="panel-heading"><div><h2>Criar nova rodada</h2><span class="subtle">No bolão semanal, a rodada anterior encerra ao criar a próxima; temporadas mantêm cada rodada independente.</span></div></div>
       <form class="admin-form" id="admin-create-round-form">
         <label>Nome<input name="name" required maxlength="50" placeholder="Semana 3"></label>
-        <label>Período (inclua o ano)<input name="dateRange" required maxlength="50" placeholder="24/10/2027 a 25/10/2027"></label>
+        <label>Período (inclua o ano)<input name="dateRange" required maxlength="50" placeholder="24/10/${seasonView.selected === "unknown" ? seasonView.current : seasonView.selected} a 25/10/${seasonView.selected === "unknown" ? seasonView.current : seasonView.selected}"></label>
         <label id="admin-round-fee-field">Participação por pessoa (R$)<input name="prize" type="number" min="0" max="1000000" step="0.01" required value="5.00"></label>
         <p class="admin-scoring-note" id="admin-round-fee-note" hidden>Esta temporada usa a inscrição única definida no cadastro do campeonato, sem cobrança por rodada.</p>
         <label>Modalidade<select name="competitionId" id="admin-round-competition-select"><option value="">Bolão semanal</option>${competitions.filter((competition) => competition.status === "active" && competition.createdRounds < competition.roundCount).map((competition) => `<option value="${competition.id}">${escapeText(competition.name)} · ${escapeText(competition.season)} (${competition.createdRounds + 1}/${competition.roundCount})</option>`).join("")}</select></label>
@@ -2938,14 +3000,18 @@ function renderAdmin() {
       </form>
     </section>`;
   return `<div class="admin-dashboard">
+    <div class="admin-season-toolbar panel">
+      ${renderCatalogSeasonFilter(seasonView, "admin")}
+      <p>Rodadas, campeonatos e premiações do ano selecionado. Carteira e cadastros abrangem todas as temporadas.</p>
+    </div>
     <nav class="admin-section-nav" aria-label="Seções da administração">
       ${adminSections.map(([key, label]) => `<button type="button" id="admin-section-button-${key}" data-admin-section="${key}" aria-controls="admin-section-${key}"${state.adminSection === key ? ' class="active" aria-current="page"' : ""}>${label}</button>`).join("")}
     </nav>
     ${renderAdminSection("overview", overviewPanel)}
-    ${renderAdminSection("rounds", `${renderAdminRoundHero(selected)}${roundCreationPanel}${roundList}`)}
+    ${renderAdminSection("rounds", `${renderAdminRoundHero(selected)}${roundCreationPanel}${roundPicker}${roundList}`)}
     ${renderAdminSection("competitions", competitionPanel)}
     ${renderAdminSection("wallet", `${walletDepositPanel}${renderAdminWithdrawals()}${walletPendingPanel}${pixPaymentPanel}`)}
-    ${renderAdminSection("prizes", `${weeklyPayoutSettingsPanel}${payoutReport || '<section class="panel"><p class="empty-note">Nenhuma rodada disponível para o relatório de premiações.</p></section>'}`)}
+    ${renderAdminSection("prizes", `${weeklyPayoutSettingsPanel}${payoutReport}`)}
     ${renderAdminSection("registry", registryPanel)}
   </div>`;
 }
@@ -3376,7 +3442,10 @@ async function selectTab(tab) {
       if (state.tab !== "ranking") await openRankingForCurrentPool();
       return;
     }
-    if (tab === "admin") state.adminData = await api("/api/admin");
+    if (tab === "admin") {
+      state.adminData = await api("/api/admin");
+      if (state.tab !== "admin") resetAdminSeason();
+    }
     if (tab === "boloes") state.loggedCatalog = await api("/api/public/boloes");
     if (tab === "account") {
       state.accountData = await api("/api/account");
@@ -3650,7 +3719,7 @@ function stopStateSync() {
   stateSyncTimer = null;
 }
 
-async function refreshAdmin(successMessage) {
+async function refreshAdmin(successMessage, created = null) {
   try {
     const [adminData, data, teams] = await Promise.all([
       api("/api/admin"), fetchUserState(), api("/api/teams"),
@@ -3658,6 +3727,18 @@ async function refreshAdmin(successMessage) {
     state.adminData = adminData;
     state.data = data;
     state.teams = teams.teams;
+    if (created) {
+      const view = adminSeasonView();
+      const round = created.roundId != null && adminData.rounds.find(item => item.id === created.roundId);
+      const competition = created.competitionId != null && (adminData.competitions || []).find(item => item.id === created.competitionId);
+      if (round) {
+        selectAdminSeason(view.roundYear(round));
+        state.selectedAdminCompetition = round.competitionId ? `competition:${round.competitionId}` : "weekly";
+        state.selectedAdminRound = round.id;
+      } else if (competition) {
+        selectAdminSeason(adminCompetitionSeason(competition, view.current));
+      }
+    }
     renderApp();
     if (successMessage) toast(successMessage);
   } catch (error) {
@@ -3666,6 +3747,11 @@ async function refreshAdmin(successMessage) {
 }
 
 function bindAdminEvents() {
+  app.querySelector("[data-admin-season]")?.addEventListener("change", event => {
+    if (!selectAdminSeason(event.currentTarget.value)) return;
+    renderApp();
+    app.querySelector("[data-admin-season]")?.focus({ preventScroll: true });
+  });
   app.querySelectorAll("[data-admin-section]").forEach(button => button.addEventListener("click", () => {
     selectAdminSection(button.dataset.adminSection);
   }));
@@ -3800,28 +3886,17 @@ function bindAdminEvents() {
 
   app.querySelector("#admin-competition-filter")?.addEventListener("change", (event) => {
     state.selectedAdminCompetition = event.currentTarget.value;
-    const filteredRounds = state.adminData.rounds.filter((round) => {
-      if (state.selectedAdminCompetition === "weekly") return !round.competitionId;
-      if (state.selectedAdminCompetition.startsWith("competition:")) {
-        return round.competitionId === Number(state.selectedAdminCompetition.slice("competition:".length));
-      }
-      return true;
-    }).sort((a, b) => {
-      if (a.competitionId && b.competitionId) {
-        return (a.competitionRoundNumber || 0) - (b.competitionRoundNumber || 0) || a.id - b.id;
-      }
-      return b.id - a.id;
-    });
-    state.selectedAdminRound = filteredRounds.find((round) => round.status === "active")?.id
-      || (state.selectedAdminCompetition.startsWith("competition:")
-        ? filteredRounds[filteredRounds.length - 1]?.id
-        : filteredRounds[0]?.id)
-      || null;
+    state.selectedAdminRound = null;
+    state.adminLists.members.page = 1;
     renderApp();
   });
   const roundSelect = app.querySelector("#admin-round-select");
   roundSelect?.addEventListener("change", () => {
-    state.selectedAdminRound = Number(roundSelect.value);
+    const id = Number(roundSelect.value);
+    const selection = adminRoundSelection(adminSeasonView());
+    if (!selection.orderedFilteredRounds.some(round => round.id === id)) return;
+    state.selectedAdminRound = id;
+    state.adminLists.members.page = 1;
     renderApp();
   });
 
@@ -3857,7 +3932,7 @@ function bindAdminEvents() {
     event.preventDefault();
     const values = Object.fromEntries(new FormData(event.currentTarget).entries());
     try {
-      await api("/api/admin/competitions", {
+      const result = await api("/api/admin/competitions", {
         method: "POST",
         body: JSON.stringify({
           name: values.name,
@@ -3868,7 +3943,7 @@ function bindAdminEvents() {
           logoDataUrl: await readPoolLogo(event.currentTarget.querySelector("input[name=logo]")?.files?.[0]),
         }),
       });
-      await refreshAdmin("Campeonato criado.");
+      await refreshAdmin("Campeonato criado.", { competitionId: result.id });
     } catch (error) {
       toast(error.message, true);
     }
@@ -3996,15 +4071,14 @@ function bindAdminEvents() {
           logoDataUrl: await readPoolLogo(event.currentTarget.querySelector("input[name=logo]")?.files?.[0]),
         }),
       });
-      state.selectedAdminRound = result.id;
-      await refreshAdmin("Nova rodada criada.");
+      await refreshAdmin("Nova rodada criada.", { roundId: result.id });
     } catch (error) {
       toast(error.message, true);
     }
   });
 
   app.querySelector("#admin-round-competition-select")?.addEventListener("change", (event) => {
-    const selectedCompetition = (state.adminData.competitions || []).find(
+    const selectedCompetition = adminSeasonView().competitions.find(
       (item) => item.id === Number(event.currentTarget.value),
     );
     const roundNumber = app.querySelector("#admin-round-number");
@@ -4180,6 +4254,7 @@ async function logout() {
     state.historySeason = null;
     state.publicFilter = "active";
     state.adminData = null;
+    resetAdminSeason();
     state.adminSection = "overview";
     state.walletData = null;
     state.accountData = null;
