@@ -1,6 +1,6 @@
 const app = document.querySelector("#app");
 const toastRegion = document.querySelector("#toast-region");
-const state = { user: null, data: null, walletData: null, accountData: null, accountSection: "overview", agendaFilter: "all", accountPoolFilter: "active", loggedDetailReturnTab: "boloes", liveScores: {}, adminData: null, pixPayment: null, teams: [], tab: "picks", poolSection: "picks", selectedMember: null, playerProfileId: null, selectedStandingRound: null, rankingKind: null, selectedPoolRoundId: null, compareOpen: false, selectedHistory: null, historyQuery: "", historyParticipation: "mine", historyPoolFilter: "all", historyPage: 1, selectedAdminRound: null, selectedAdminCompetition: "all", adminSection: "overview", adminLists: { members: { query: "", page: 1 }, registeredMembers: { query: "", page: 1 }, teams: { query: "", page: 1 }, tournaments: { query: "", page: 1 } }, register: false, publicCatalog: null, loggedCatalog: null, publicFilter: "active", poolSearch: "", publicDetail: null, publicDetailTab: "matches", loggedDetail: false, authVisible: false };
+const state = { user: null, data: null, walletData: null, accountData: null, accountSection: "overview", agendaFilter: "all", accountPoolFilter: "active", loggedDetailReturnTab: "boloes", liveScores: {}, adminData: null, pixPayment: null, teams: [], tab: "picks", poolSection: "picks", selectedMember: null, playerProfileId: null, selectedStandingRound: null, rankingKind: null, selectedPoolRoundId: null, compareOpen: false, selectedHistory: null, historyQuery: "", historyParticipation: "mine", historyPoolFilter: "all", historyPage: 1, selectedAdminRound: null, selectedAdminCompetition: "all", adminSection: "overview", adminLists: { members: { query: "", page: 1 }, registeredMembers: { query: "", page: 1 }, teams: { query: "", page: 1 }, tournaments: { query: "", page: 1 } }, register: false, publicCatalog: null, loggedCatalog: null, publicFilter: "active", catalogSeason: null, poolSearch: "", publicDetail: null, publicDetailTab: "matches", loggedDetail: false, authVisible: false };
 let stateSyncTimer = null;
 let stateSyncInProgress = false;
 let matchClockTimer = null;
@@ -109,12 +109,56 @@ function renderPoolSelector() {
     ${competitionSwiper}</section>`;
 }
 
+// O filtro é apenas de apresentação: nenhum bolão é removido ou encerrado.
+function extractCatalogYear(value) {
+  return String(value ?? "").match(/(?:^|[^0-9])((?:19|20|21)[0-9]{2})(?![0-9])/)?.[1] || null;
+}
+
+function catalogSeasonView(catalog) {
+  const current = extractCatalogYear(catalog.currentSeason) || String(Math.max(2027, new Date().getFullYear()));
+  const items = [
+    ...(catalog.competitions || []).map(item => ({ ...item, kind: "competition" })),
+    ...(catalog.weeklyRounds || []).map(item => ({ ...item, kind: "weekly" })),
+  ].map(item => {
+    const year = extractCatalogYear(item.seasonYear) || (item.kind === "competition"
+      ? extractCatalogYear(item.season)
+      : extractCatalogYear(item.dateRange) || extractCatalogYear(item.name));
+    // Uma nova disputa aberta sem calendário entra provisoriamente na temporada
+    // atual. Encerradas sem ano identificável permanecem consultáveis à parte.
+    return { ...item, catalogSeason: year || (item.status === "active" ? current : "unknown") };
+  });
+  const seasons = [...new Set([current, "2026", ...items.map(item => item.catalogSeason)])]
+    .sort((a, b) => a === "unknown" ? 1 : b === "unknown" ? -1 : Number(b) - Number(a));
+  const selected = seasons.includes(state.catalogSeason) ? state.catalogSeason : current;
+  return { current, seasons, selected, items: items.filter(item => item.catalogSeason === selected) };
+}
+
+function catalogSeasonName(season) {
+  return season === "unknown" ? "Sem temporada definida" : `Temporada ${season}`;
+}
+
+function renderCatalogSeasonFilter(view, scope) {
+  const options = view.seasons.map(season => {
+    const label = catalogSeasonName(season) + (season === view.current
+      ? " · Atual" : season !== "unknown" && Number(season) < Number(view.current) ? " · Arquivada" : "");
+    return `<option value="${season}"${season === view.selected ? " selected" : ""}>${escapeText(label)}</option>`;
+  }).join("");
+  return `<label class="catalog-season-picker"><span>Temporada</span><select data-${scope}-season aria-label="Filtrar por temporada">${options}</select></label>`;
+}
+
+function selectCatalogSeason(catalog, season) {
+  const view = catalogSeasonView(catalog);
+  if (!view.seasons.includes(season)) return;
+  state.catalogSeason = season === view.current ? null : season;
+  // O arquivo deve abrir mostrando seus resultados, mesmo quando o catálogo
+  // atual estava filtrado em Ativos. As abas continuam disponíveis por ano.
+  state.publicFilter = season === view.current ? "active" : "all";
+}
+
 function renderLoggedPoolCatalog() {
   const catalog = state.loggedCatalog || { competitions: [], weeklyRounds: [] };
-  const items = [
-    ...(catalog.competitions || []).map((item) => ({ ...item, kind: "competition" })),
-    ...(catalog.weeklyRounds || []).map((item) => ({ ...item, kind: "weekly" })),
-  ];
+  const seasonView = catalogSeasonView(catalog);
+  const items = seasonView.items;
   const query = String(state.poolSearch || "").trim().toLocaleLowerCase("pt-BR");
   const filtered = items.filter((item) => {
     const statusMatch = state.publicFilter === "all" || item.status === state.publicFilter;
@@ -156,13 +200,13 @@ function renderLoggedPoolCatalog() {
     <div class="logged-pools-heading"><div><p class="eyebrow">FUTSCORES · COMPETIÇÕES</p><h1>Bolões</h1><p>Escolha uma disputa, acompanhe sua participação e acesse seus palpites.</p></div>
       <div class="logged-pool-counts"><span><strong>${activeCount}</strong> ativos</span><span><strong>${finishedCount}</strong> encerrados</span></div>
     </div>
-    <div class="logged-pool-toolbar"><div class="logged-pool-filters" role="group" aria-label="Filtrar bolões">
+    <div class="logged-pool-toolbar">${renderCatalogSeasonFilter(seasonView, "logged")}<div class="logged-pool-filters" role="group" aria-label="Filtrar bolões">
       <button type="button" data-logged-pool-filter="all" class="${state.publicFilter === "all" ? "active" : ""}">Todos</button>
       <button type="button" data-logged-pool-filter="active" class="${state.publicFilter === "active" ? "active" : ""}">Ativos</button>
       <button type="button" data-logged-pool-filter="finished" class="${state.publicFilter === "finished" ? "active" : ""}">Encerrados</button>
     </div><label class="logged-pool-search"><span aria-hidden="true">⌕</span><input type="search" data-logged-pool-search placeholder="Pesquisar bolão ou campeonato..." value="${escapeText(state.poolSearch)}"></label></div>
-    <div class="logged-pool-section-title"><h2>Disputas disponíveis</h2><span>${filtered.length} bolão(ões)</span></div>
-    <div class="logged-pool-grid">${cards || `<div class="logged-pool-empty"><strong>Nenhum bolão encontrado</strong><span>Tente mudar o filtro ou a pesquisa.</span></div>`}</div>
+    <div class="logged-pool-section-title"><h2>${escapeText(catalogSeasonName(seasonView.selected))}</h2><span>${filtered.length} bolão(ões)</span></div>
+    <div class="logged-pool-grid">${cards || `<div class="logged-pool-empty"><strong>Nenhum bolão encontrado</strong><span>Tente mudar a temporada, o filtro ou a pesquisa.</span></div>`}</div>
   </section>`;
 }
 
@@ -350,10 +394,8 @@ function renderInstitutionalFooter() {
 function renderPublicHome() {
   stopMatchClockTimer();
   const catalog = state.publicCatalog || { competitions: [], weeklyRounds: [] };
-  const allItems = [
-    ...catalog.competitions.map((item) => ({ ...item, kind: "competition" })),
-    ...catalog.weeklyRounds.map((item) => ({ ...item, kind: "weekly" })),
-  ];
+  const seasonView = catalogSeasonView(catalog);
+  const allItems = seasonView.items;
   const filtered = allItems.filter((item) => state.publicFilter === "all" || item.status === state.publicFilter);
   const activeCount = allItems.filter((item) => item.status === "active").length;
   const finishedCount = allItems.filter((item) => item.status === "finished").length;
@@ -380,15 +422,19 @@ function renderPublicHome() {
       <h1>Seu futebol.<br><span>Seu palpite.</span><br>Sua disputa.</h1>
       <p>Acompanhe os bolões ativos, consulte temporadas encerradas e participe das próximas disputas do FUTSCORES.</p>
       <button class="hero-cta" type="button" data-public-auth="register">Quero participar <span>→</span></button></div>
-      <div class="public-hero-stats"><div><strong>${activeCount}</strong><span>Bolões ativos</span></div><div><strong>${finishedCount}</strong><span>Encerrados</span></div></div></section>
+      <div class="public-hero-stats"><div><strong>${activeCount}</strong><span>Ativos · ${escapeText(seasonView.selected === "unknown" ? "Sem ano" : seasonView.selected)}</span></div><div><strong>${finishedCount}</strong><span>Encerrados · ${escapeText(seasonView.selected === "unknown" ? "Sem ano" : seasonView.selected)}</span></div></div></section>
       <section class="public-catalog"><div class="public-catalog-heading"><div><p class="eyebrow">Explore as disputas</p><h2>Bolões do FUTSCORES</h2><p>Escolha um campeonato ou consulte os resultados de temporadas anteriores.</p></div>
-      <div class="public-filters" role="group" aria-label="Filtrar bolões">
+      <div class="public-catalog-controls">${renderCatalogSeasonFilter(seasonView, "public")}<div class="public-filters" role="group" aria-label="Filtrar bolões">
         <button type="button" data-public-filter="active" class="${state.publicFilter === "active" ? "active" : ""}">Ativos</button>
         <button type="button" data-public-filter="finished" class="${state.publicFilter === "finished" ? "active" : ""}">Encerrados</button>
-        <button type="button" data-public-filter="all" class="${state.publicFilter === "all" ? "active" : ""}">Todos</button></div></div>
-      <div class="public-pool-list">${cards || `<div class="public-empty"><strong>Nenhum bolão encontrado</strong><span>Não há bolões nesta categoria no momento.</span></div>`}</div></section>
+        <button type="button" data-public-filter="all" class="${state.publicFilter === "all" ? "active" : ""}">Todos</button></div></div></div>
+      <div class="public-pool-list">${cards || `<div class="public-empty"><strong>Nenhum bolão encontrado</strong><span>Não há bolões nesta temporada e categoria no momento.</span></div>`}</div></section>
       <section class="public-bottom-cta"><div><p class="eyebrow">Faça parte da disputa</p><h2>Entre para o FUTSCORES</h2><p>Crie seu perfil para enviar palpites, acompanhar sua pontuação e disputar premiações.</p></div><button class="primary-button" type="button" data-public-auth="register">Criar meu perfil</button></section>
     </main>${renderInstitutionalFooter()}`;
+  app.querySelector("[data-public-season]")?.addEventListener("change", event => {
+    selectCatalogSeason(catalog, event.currentTarget.value);
+    renderPublicHome();
+  });
   app.querySelectorAll("[data-public-filter]").forEach((button) => button.addEventListener("click", () => {
     state.publicFilter = button.dataset.publicFilter;
     renderPublicHome();
@@ -583,6 +629,7 @@ async function openInitialPlayerCatalog() {
   ]);
   state.pixPayment = pixPayment;
   state.loggedCatalog = catalog;
+  state.catalogSeason = null;
   state.publicFilter = "active";
   state.poolSearch = "";
   state.publicDetail = null;
@@ -2669,7 +2716,7 @@ function renderAdmin() {
       </div>
       <form class="admin-form admin-round-form" id="admin-round-form">
         <label>Nome da rodada<input name="name" maxlength="50" required value="${escapeText(selected.name)}"></label>
-        <label>Período<input name="dateRange" maxlength="50" required value="${escapeText(selected.dateRange)}" placeholder="17/10 a 18/10"></label>
+        <label>Período (inclua o ano)<input name="dateRange" maxlength="50" required value="${escapeText(selected.dateRange)}" placeholder="17/10/2027 a 18/10/2027"></label>
         ${selected.competitionId
     ? `<p class="admin-scoring-note">Inscrição única de ${formatCurrency(selected.prizeCents)} por participante para toda a temporada. Não há cobrança por rodada.</p>`
     : `<label>Participação por pessoa (R$)<input name="prize" type="number" min="0" max="1000000" step="0.01" required value="${currency(selected.prizeCents)}"></label>
@@ -2808,7 +2855,7 @@ function renderAdmin() {
       <div class="panel-heading"><div><h2>Criar nova rodada</h2><span class="subtle">No bolão semanal, a rodada anterior encerra ao criar a próxima; temporadas mantêm cada rodada independente.</span></div></div>
       <form class="admin-form" id="admin-create-round-form">
         <label>Nome<input name="name" required maxlength="50" placeholder="Semana 3"></label>
-        <label>Período<input name="dateRange" required maxlength="50" placeholder="24/10 a 25/10"></label>
+        <label>Período (inclua o ano)<input name="dateRange" required maxlength="50" placeholder="24/10/2027 a 25/10/2027"></label>
         <label id="admin-round-fee-field">Participação por pessoa (R$)<input name="prize" type="number" min="0" max="1000000" step="0.01" required value="5.00"></label>
         <p class="admin-scoring-note" id="admin-round-fee-note" hidden>Esta temporada usa a inscrição única definida no cadastro do campeonato, sem cobrança por rodada.</p>
         <label>Modalidade<select name="competitionId" id="admin-round-competition-select"><option value="">Bolão semanal</option>${competitions.filter((competition) => competition.status === "active" && competition.createdRounds < competition.roundCount).map((competition) => `<option value="${competition.id}">${escapeText(competition.name)} · ${escapeText(competition.season)} (${competition.createdRounds + 1}/${competition.roundCount})</option>`).join("")}</select></label>
@@ -3006,6 +3053,10 @@ function renderApp() {
     const pool = getRankingCompetitions().find(item => item.id === round?.competitionId);
     if (!pool?.rounds.some(item => item.id === id)) return;
     if (!await selectRankingRound(id) && state.tab === "ranking") renderApp();
+  });
+  app.querySelector("[data-logged-season]")?.addEventListener("change", event => {
+    selectCatalogSeason(state.loggedCatalog || {}, event.currentTarget.value);
+    renderApp();
   });
   app.querySelectorAll("[data-logged-pool-filter]").forEach((button) => button.addEventListener("click", () => {
     state.publicFilter = button.dataset.loggedPoolFilter;
@@ -4030,6 +4081,8 @@ async function logout() {
     state.walletNeedsRefresh = false;
     state.user = null;
     state.data = null;
+    state.catalogSeason = null;
+    state.publicFilter = "active";
     state.adminData = null;
     state.adminSection = "overview";
     state.walletData = null;

@@ -1369,6 +1369,42 @@ def datetime_utc_sort_key(value: str) -> datetime:
     return parsed.astimezone(timezone.utc)
 
 
+# A temporada em destaque é 2027 desde o planejamento em dezembro de 2026.
+# Nos próximos anos, o catálogo avança pelo calendário de Brasília.
+def current_catalog_season(now: datetime | None = None) -> int:
+    return max(2027, (now or datetime.now(BRAZIL_TIMEZONE)).astimezone(BRAZIL_TIMEZONE).year)
+
+
+def catalog_text_year(value: object) -> int | None:
+    match = re.search(r"(?<!\d)(?:19|20|21)\d{2}(?!\d)", str(value or ""))
+    return int(match.group()) if match else None
+
+
+def catalog_kickoff_year(first_kickoff: object) -> int | None:
+    # O adaptador PostgreSQL traduz julianday para TIMESTAMPTZ; SQLite
+    # retorna o dia juliano. Os dois representam o mesmo instante.
+    try:
+        if isinstance(first_kickoff, datetime):
+            stamp = first_kickoff
+        elif isinstance(first_kickoff, (int, float, Decimal)):
+            milliseconds = round((float(first_kickoff) - 2440587.5) * 86400000)
+            stamp = datetime.fromtimestamp(milliseconds / 1000, timezone.utc)
+        else:
+            return None
+        if stamp.tzinfo is None:
+            stamp = stamp.replace(tzinfo=timezone.utc)
+        return stamp.astimezone(BRAZIL_TIMEZONE).year
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+def weekly_catalog_season(date_range: object, name: object, first_kickoff: object) -> int | None:
+    # Período com ano explícito prevalece, inclusive para rodadas ainda sem jogos.
+    # Para períodos antigos sem ano, a primeira partida identifica a temporada.
+    return (catalog_text_year(date_range) or catalog_kickoff_year(first_kickoff)
+            or catalog_text_year(name))
+
+
 LIVE_SCORE_CACHE: dict[str, tuple[float, dict[str, object]]] = {}
 LIVE_SCORE_CACHE_TTL = 45
 
@@ -6298,6 +6334,7 @@ class FutScoresHandler(BaseHTTPRequestHandler):
                 weekly_rounds = db.execute(
                     """
                     SELECT r.id, r.name, r.date_range, r.status, r.prize_cents, r.logo_data_url,
+                           MIN(julianday(m.starts_at)) AS first_kickoff,
                            COUNT(DISTINCT m.id) AS match_count,
                            COUNT(DISTINCT p.user_id) AS participant_count
                     FROM rounds r
@@ -6309,9 +6346,11 @@ class FutScoresHandler(BaseHTTPRequestHandler):
                     """
                 ).fetchall()
             self._send(HTTPStatus.OK, {
+                "currentSeason": current_catalog_season(),
                 "competitions": [
                     {
                         "id": row["id"], "name": row["name"], "season": row["season"],
+                        "seasonYear": catalog_text_year(row["season"]),
                         "status": row["status"], "roundCount": row["round_count"],
                         "createdRounds": row["created_rounds"],
                         "finishedRounds": row["finished_rounds"],
@@ -6326,6 +6365,7 @@ class FutScoresHandler(BaseHTTPRequestHandler):
                     {
                         "id": row["id"], "name": row["name"],
                         "dateRange": row["date_range"], "status": row["status"],
+                        "seasonYear": weekly_catalog_season(row["date_range"], row["name"], row["first_kickoff"]),
                         "entryFeeCents": row["prize_cents"],
                         "logoDataUrl": row["logo_data_url"],
                         "matchCount": row["match_count"],

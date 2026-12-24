@@ -2963,3 +2963,46 @@ a { color: inherit; text-decoration: none; }
   }
   .round-result-matches .pick-game-card .round-result-pick > small { grid-column: 1 / -1; text-align: left; }
 }
+
+/* Temporadas do catálogo: mesmos filtros de status, independentes por ano. */
+.public-catalog-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  justify-content: flex-end;
+  gap: 9px;
+}
+.catalog-season-picker {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+  color: #b9c7d3;
+  font-size: 11px;
+  font-weight: 800;
+}
+.catalog-season-picker select {
+  min-width: 0;
+  width: 100%;
+  min-height: 43px;
+  padding: 0 11px;
+  border: 1px solid #315064;
+  border-radius: 10px;
+  background: #0a1924;
+  color: #e7f5ed;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.catalog-season-picker select:focus-visible { outline: 2px solid var(--green); outline-offset: 2px; }
+.logged-pool-toolbar { flex-wrap: wrap; align-items: end; }
+.logged-pool-toolbar .catalog-season-picker { flex: 0 1 238px; }
+.logged-pool-toolbar .logged-pool-search { flex: 1 1 210px; max-width: 360px; }
+@media (max-width: 800px) {
+  .public-catalog-controls { width: 100%; justify-content: start; }
+  .public-catalog-controls .catalog-season-picker { flex: 1 1 100%; }
+  .logged-pool-toolbar { align-items: stretch; }
+  .logged-pool-toolbar .catalog-season-picker,
+  .logged-pool-toolbar .logged-pool-search { flex: 0 1 auto; width: 100%; max-width: none; }
+  .catalog-season-picker select { min-height: 44px; font-size: 16px; }
+}
