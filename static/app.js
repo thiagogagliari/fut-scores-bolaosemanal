@@ -1,6 +1,6 @@
 const app = document.querySelector("#app");
 const toastRegion = document.querySelector("#toast-region");
-const state = { user: null, data: null, walletData: null, accountData: null, accountSection: "overview", agendaFilter: "all", accountPoolFilter: "active", loggedDetailReturnTab: "boloes", liveScores: {}, adminData: null, pixPayment: null, teams: [], tab: "picks", poolSection: "picks", selectedMember: null, playerProfileId: null, selectedStandingRound: null, rankingKind: null, selectedPoolRoundId: null, compareOpen: false, selectedHistory: null, historyQuery: "", historyParticipation: "mine", historyPoolFilter: "all", historyPage: 1, selectedAdminRound: null, selectedAdminCompetition: "all", adminSection: "overview", adminLists: { members: { query: "", page: 1 }, registeredMembers: { query: "", page: 1 }, teams: { query: "", page: 1 }, tournaments: { query: "", page: 1 } }, register: false, publicCatalog: null, loggedCatalog: null, publicFilter: "active", catalogSeason: null, poolSearch: "", publicDetail: null, publicDetailTab: "matches", loggedDetail: false, authVisible: false };
+const state = { user: null, data: null, walletData: null, accountData: null, accountSection: "overview", agendaFilter: "all", accountPoolFilter: "active", loggedDetailReturnTab: "boloes", liveScores: {}, adminData: null, pixPayment: null, teams: [], tab: "picks", poolSection: "picks", selectedMember: null, playerProfileId: null, selectedStandingRound: null, rankingKind: null, rankingSeason: null, selectedPoolRoundId: null, compareOpen: false, selectedHistory: null, historyQuery: "", historyParticipation: "mine", historySeason: null, historyPoolFilter: "all", historyPage: 1, selectedAdminRound: null, selectedAdminCompetition: "all", adminSection: "overview", adminLists: { members: { query: "", page: 1 }, registeredMembers: { query: "", page: 1 }, teams: { query: "", page: 1 }, tournaments: { query: "", page: 1 } }, register: false, publicCatalog: null, loggedCatalog: null, publicFilter: "active", catalogSeason: null, poolSearch: "", publicDetail: null, publicDetailTab: "matches", loggedDetail: false, authVisible: false };
 let stateSyncTimer = null;
 let stateSyncInProgress = false;
 let matchClockTimer = null;
@@ -659,7 +659,9 @@ async function submitAuth(event) {
     state.selectedPoolRoundId = null;
     state.manualCreditAttempt = null;
     state.rankingKind = null;
+    state.rankingSeason = null;
     clearRankingSelection();
+    state.historySeason = null;
     state.historyParticipation = "mine";
     state.historyPoolFilter = "all";
     state.historyPage = 1;
@@ -923,7 +925,7 @@ function selectActivePoolSection(section) {
   state.compareOpen = false;
   if (section === "ranking") {
     state.poolSection = "picks";
-    return openRankingForCurrentPool();
+    return openRankingForCurrentPool(true);
   } else {
     state.tab = "picks";
     state.poolSection = section;
@@ -1631,14 +1633,50 @@ function getRankingRounds() {
   return [...byId.values()];
 }
 
+function currentUserSeason() {
+  return extractCatalogYear(state.data?.currentSeason ?? state.loggedCatalog?.currentSeason)
+    || String(Math.max(2027, new Date().getFullYear()));
+}
+
+function roundSeasonKey(round, current = currentUserSeason()) {
+  let year = extractCatalogYear(round.seasonYear);
+  if (!year && round.competitionId) year = extractCatalogYear(round.competitionSeason);
+  if (!year && !round.competitionId) {
+    year = extractCatalogYear(round.dateRange);
+    // Compatibilidade se o navegador ainda recebeu uma resposta da versão
+    // anterior. No servidor novo, seasonYear já considera todos os jogos.
+    if (!year && round.seasonYear === undefined) {
+      const times = (round.matches || []).map(match => Date.parse(match.startsAt)).filter(Number.isFinite);
+      if (times.length) {
+        year = new Intl.DateTimeFormat("pt-BR", { year: "numeric", timeZone: "America/Sao_Paulo" })
+          .format(new Date(Math.min(...times)));
+      }
+    }
+    year ||= extractCatalogYear(round.name);
+  }
+  return year || (round.status === "active" ? current : "unknown");
+}
+
+function roundSeasonView(rounds, chosen) {
+  const current = currentUserSeason();
+  const years = [...new Set([current, "2026", ...rounds.map(round => roundSeasonKey(round, current))])]
+    .sort((a, b) => a === "unknown" ? 1 : b === "unknown" ? -1 : Number(b) - Number(a));
+  const selected = years.includes(chosen) ? chosen : current;
+  return { current, seasons: years, selected, items: rounds.filter(round => roundSeasonKey(round, current) === selected) };
+}
+
+function rankingSeasonView() {
+  return roundSeasonView(getRankingRounds(), state.rankingSeason);
+}
+
 function getRankingWeeklyPools() {
-  return getRankingRounds().filter(round => !round.competitionId)
+  return rankingSeasonView().items.filter(round => !round.competitionId)
     .sort((a, b) => (a.status === "finished") - (b.status === "finished") || b.id - a.id);
 }
 
 function getRankingCompetitions() {
   const pools = new Map();
-  for (const round of getRankingRounds()) {
+  for (const round of rankingSeasonView().items) {
     if (!round.competitionId) continue;
     const id = round.competitionId;
     if (!pools.has(id)) {
@@ -1661,7 +1699,8 @@ function getRankingCompetitions() {
 
 function getPreferredRankingRound(pool) {
   if (!pool?.rounds.length) return null;
-  return preferredLoggedCompetitionRound(pool.id)
+  const preferred = preferredLoggedCompetitionRound(pool.id);
+  return pool.rounds.find(round => round.id === preferred?.id)
     || pool.rounds.find(round => round.preferredInCompetition)
     || pool.rounds.find(round => round.status !== "finished")
     || pool.rounds.at(-1);
@@ -1675,8 +1714,9 @@ function getSelectedRankingRound() {
   const currentRound = { ...state.data.round, standings: state.data.standings };
   const round = state.selectedStandingRound === null
     ? currentRound
-    : (state.data.history || []).find(item => item.id === state.selectedStandingRound) || currentRound;
-  return round.id != null && rankingRoundKind(round) === getRankingKind() ? round : null;
+    : (state.data.history || []).find(item => item.id === state.selectedStandingRound);
+  return round?.id != null && rankingRoundKind(round) === getRankingKind()
+    && roundSeasonKey(round) === rankingSeasonView().selected ? round : null;
 }
 
 function clearRankingSelection() {
@@ -1687,7 +1727,7 @@ function clearRankingSelection() {
 }
 
 async function selectRankingRound(roundId) {
-  const round = getRankingRounds().find(item => item.id === roundId);
+  const round = rankingSeasonView().items.find(item => item.id === roundId);
   if (!round) return false;
   if (roundId === state.data.round.id) {
     state.selectedPoolRoundId = state.data.round.id;
@@ -1727,20 +1767,50 @@ function selectRankingCategory(kind) {
   renderApp();
 }
 
-function openRankingForCurrentPool() {
+// Escolhe uma disputa dentro do ano selecionado, sem misturar a classificação
+// de outro ano. Ao entrar pelo menu global, sempre inicia na temporada atual.
+function chooseRankingSeasonTarget(preferredKind) {
+  const current = state.data.round;
+  const weekly = getRankingWeeklyPools();
+  const competitions = getRankingCompetitions();
+  const kind = preferredKind === "competition"
+    ? competitions.length || !weekly.length ? "competition" : "weekly"
+    : weekly.length || !competitions.length ? "weekly" : "competition";
+  state.rankingKind = kind;
+  const pool = kind === "competition"
+    ? competitions.find(item => item.id === current.competitionId) || competitions[0]
+    : null;
+  return kind === "competition"
+    ? (pool && getPreferredRankingRound(pool))
+    : weekly.find(round => round.id === current.id) || weekly[0];
+}
+
+async function selectRankingSeason(season) {
+  const view = rankingSeasonView();
+  if (!view.seasons.includes(season) || season === view.selected) return;
+  const kind = getRankingKind();
+  state.rankingSeason = season === view.current ? null : season;
+  // Invalida uma eventual consulta da temporada anterior, inclusive se esta
+  // temporada estiver vazia, para evitar que uma resposta tardia mude a seleção.
+  state.selectedPoolRoundId = state.data.round.id;
+  clearRankingSelection();
+  const target = chooseRankingSeasonTarget(kind);
+  if (!target) { renderApp(); return; }
+  if (!await selectRankingRound(target.id) && state.tab === "ranking") renderApp();
+}
+
+async function openRankingForCurrentPool(explicitPool = false) {
   state.tab = "ranking";
+  const current = state.data.round;
+  state.rankingSeason = explicitPool && current.id != null ? roundSeasonKey(current) : null;
   state.rankingKind = null;
   clearRankingSelection();
-  const current = state.data.round;
-  if (current.competitionId) {
-    const pool = getRankingCompetitions().find(item => item.id === current.competitionId);
-    const preferred = pool && getPreferredRankingRound(pool);
-    if (preferred && preferred.id !== current.id) {
-      return selectRankingRound(preferred.id).then(ok => {
-        if (!ok && state.tab === "ranking") renderApp();
-      });
-    }
+  const target = chooseRankingSeasonTarget(rankingRoundKind(current));
+  if (target && target.id !== current.id) {
+    if (!await selectRankingRound(target.id) && state.tab === "ranking") renderApp();
+    return;
   }
+  if (target?.id === current.id) state.rankingKind = null;
   renderApp();
   app.querySelector('[data-pool-section="ranking"]')?.focus({ preventScroll: true });
 }
@@ -1763,6 +1833,7 @@ function renderRankingFilters() {
   const selectedId = isWeekly ? round?.id : round?.competitionId;
   return `<section class="panel ranking-filters" aria-label="Filtros da classificação">
     <h1>Classificação</h1>
+    ${renderCatalogSeasonFilter(rankingSeasonView(), "ranking")}
     <div class="ranking-category" role="group" aria-label="Tipo de bolão">
       ${[["weekly", "Bolões semanais"], ["competition", "Campeonatos / Temporadas"]].map(([key, label]) => `<button type="button" data-ranking-kind="${key}" class="${kind === key ? "active" : ""}" aria-pressed="${kind === key}">${label}</button>`).join("")}
     </div>
@@ -2275,8 +2346,10 @@ function renderHistoryGame(match, round) {
 }
 
 function renderHistory() {
-  const history = state.data.history || [];
+  const allHistory = state.data.history || [];
   const isPlayer = state.user.role === "player";
+  const seasonView = isPlayer ? roundSeasonView(allHistory, state.historySeason) : null;
+  const history = isPlayer ? seasonView.items : allHistory;
   const query = historySearchText(state.historyQuery);
   const options = historyPoolOptions(history);
   const poolFilter = options.some(([key]) => key === state.historyPoolFilter) ? state.historyPoolFilter : "all";
@@ -2299,7 +2372,7 @@ function renderHistory() {
     : query ? `${visibleHistory.length} resultado(s) encontrado(s)` : `Exibindo as ${visibleHistory.length} rodada(s) mais recente(s) de ${history.length}. Pesquise para localizar outras.`;
   const filters = isPlayer ? `<section class="panel history-filters" aria-label="Filtros do histórico">
     <div><h1>Histórico</h1><p class="subtle">Consulte resultados e suas participações nas rodadas encerradas.</p></div>
-    <div class="history-filter-controls"><div class="logged-pool-filters history-participation-filters" role="group" aria-label="Participações">${[["mine", "Minhas participações"], ["all", "Todas as rodadas"]].map(([key,label]) => `<button type="button" data-history-participation="${key}" class="${state.historyParticipation === key ? "active" : ""}" aria-pressed="${state.historyParticipation === key}">${label}</button>`).join("")}</div>
+    <div class="history-filter-controls">${renderCatalogSeasonFilter(seasonView, "history")}<div class="logged-pool-filters history-participation-filters" role="group" aria-label="Participações">${[["mine", "Minhas participações"], ["all", "Todas as rodadas"]].map(([key,label]) => `<button type="button" data-history-participation="${key}" class="${state.historyParticipation === key ? "active" : ""}" aria-pressed="${state.historyParticipation === key}">${label}</button>`).join("")}</div>
       <label class="history-pool-filter">Bolão / temporada<select data-history-pool-filter>${options.map(([key,label]) => `<option value="${escapeText(key)}" ${key === poolFilter ? "selected" : ""}>${escapeText(label)}</option>`).join("")}</select></label></div>
     </section>` : "";
   const statistics = isPlayer ? renderHistoryPerformance(matchesQuery) : `<div class="history-stats">
@@ -2320,7 +2393,7 @@ function renderHistory() {
     <span class="history-list-hint">${historyListHint}</span></div>
     ${visibleHistory.length ? `<div class="history-row history-header"><strong>Rodada</strong><strong>Seus pontos</strong><strong>Posição</strong><strong>Placar exato</strong><strong>Prêmios pagos</strong></div>${visibleHistory.map((round) => `<button class="history-row history-select${active?.id === round.id ? " selected" : ""}" type="button" data-history-round="${round.id}" aria-pressed="${active?.id === round.id}">
       <span class="history-round-name"><strong>${escapeText(round.name)}</strong>${isPlayer ? `<small class="history-pool-identity">${escapeText(historyPoolLabel(round))}${!historyEligible(round) ? " · Sem participação elegível" : ""}</small>` : ""}<small>${escapeText(round.dateRange)} · ${isPlayer && round.competitionId != null ? "Premiação da temporada" : `prêmio total ${formatCurrency(round.prizePoolCents || 0)}`}</small></span><span><span class="history-mobile-label">Seus pontos</span>${round.points} pts</span><span><span class="history-mobile-label">Posição</span>#${round.rank || "—"}</span><span class="exact-count"><span class="history-mobile-label">Placar exato</span>${round.exact} exato(s)</span><span class="history-payout"><span class="history-mobile-label">Prêmios pagos</span>${formatCurrency(round.paidOutCents || 0)}${round.payouts?.length ? `<small>${round.payouts.map((payout) => `${escapeText(payout.name)} · ${formatCurrency(payout.amountCents)}`).join("<br>")}</small>` : ""}</span>
-    </button>`).join("")}` : `<p class="empty-note">${isPlayer ? "Nenhuma rodada encerrada atende aos filtros. Altere a participação, o bolão ou a pesquisa." : query ? "Nenhuma rodada encontrada para esta pesquisa." : "Suas rodadas encerradas vão aparecer aqui."}</p>`}${pagination}</section>
+    </button>`).join("")}` : `<p class="empty-note">${isPlayer ? "Nenhuma rodada encerrada atende aos filtros. Altere a temporada, a participação, o bolão ou a pesquisa." : query ? "Nenhuma rodada encontrada para esta pesquisa." : "Suas rodadas encerradas vão aparecer aqui."}</p>`}${pagination}</section>
   ${active ? `<section class="panel history-detail"><div class="panel-heading"><div><h2>Detalhe completo</h2><span class="subtle">${escapeText(active.name)} · ${isPlayer ? escapeText(historyPoolLabel(active)) + " · " : ""}${escapeText(active.dateRange)} · ${isPlayer && active.competitionId != null ? "Premiação da temporada" : `prêmio total ${formatCurrency(active.prizePoolCents || 0)}`}</span></div><span class="history-round-payout">Pago aos campeões: <strong>${formatCurrency(active.paidOutCents || 0)}</strong></span></div>
     <section class="history-round-standings"><h3>Classificação desta rodada</h3>
       ${active.standings.length ? active.standings.map((member) => `<div class="standing-row">
@@ -3005,6 +3078,17 @@ function renderApp() {
     renderApp();
     app.querySelector(`[data-history-participation="${value}"]`)?.focus({ preventScroll: true });
   }));
+  app.querySelector("[data-history-season]")?.addEventListener("change", event => {
+    const season = event.currentTarget.value;
+    const view = roundSeasonView(state.data.history || [], state.historySeason);
+    if (state.user.role !== "player" || !view.seasons.includes(season)) return;
+    state.historySeason = season === view.current ? null : season;
+    state.historyPoolFilter = "all";
+    state.historyPage = 1;
+    state.selectedHistory = null;
+    renderApp();
+    app.querySelector("[data-history-season]")?.focus({ preventScroll: true });
+  });
   app.querySelector("[data-history-pool-filter]")?.addEventListener("change", event => {
     state.historyPoolFilter = event.currentTarget.value;
     state.historyPage = 1;
@@ -3037,6 +3121,8 @@ function renderApp() {
     state.selectedHistory = null;
     renderApp();
   });
+  app.querySelector("[data-ranking-season]")?.addEventListener("change", event =>
+    selectRankingSeason(event.currentTarget.value));
   app.querySelectorAll("[data-ranking-kind]").forEach(button => button.addEventListener("click", () => {
     void selectRankingCategory(button.dataset.rankingKind);
   }));
@@ -3298,6 +3384,14 @@ async function selectTab(tab) {
     if (tab === "wallet") {
       state.walletData = await api("/api/wallet");
       if (state.data) state.data.walletBalanceCents = Number(state.walletData.balanceCents || 0);
+    }
+    if (tab === "history" && state.tab !== "history" && state.user.role === "player") {
+      if (state.historySeason !== null) {
+        state.historyPoolFilter = "all";
+        state.historyPage = 1;
+        state.selectedHistory = null;
+      }
+      state.historySeason = null;
     }
     state.tab = tab;
     if (tab === "picks") state.poolSection = "picks";
@@ -4082,6 +4176,8 @@ async function logout() {
     state.user = null;
     state.data = null;
     state.catalogSeason = null;
+    state.rankingSeason = null;
+    state.historySeason = null;
     state.publicFilter = "active";
     state.adminData = null;
     state.adminSection = "overview";

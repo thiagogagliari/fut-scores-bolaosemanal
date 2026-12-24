@@ -2843,6 +2843,24 @@ def make_state(
             for row in db.execute("SELECT * FROM teams ORDER BY name COLLATE NOCASE")
         ]
         available_round_rows = available_user_rounds(db, user_id)
+        # Uma consulta agregada fornece o ano de todos os semanais, inclusive
+        # os que não têm mais partidas abertas ou não aparecem em availableRounds.
+        weekly_first_kickoffs = {
+            row["round_id"]: row["first_kickoff"]
+            for row in db.execute(
+                """SELECT m.round_id, MIN(julianday(m.starts_at)) AS first_kickoff
+                   FROM matches m JOIN rounds r ON r.id = m.round_id
+                   WHERE r.competition_id IS NULL GROUP BY m.round_id"""
+            )
+        }
+
+        def state_round_season(row: Any, competition_season: object = None) -> int | None:
+            if row["competition_id"] is not None:
+                return catalog_text_year(competition_season)
+            return weekly_catalog_season(
+                row["date_range"], row["name"], weekly_first_kickoffs.get(row["id"])
+            )
+
         preferred_rounds = preferred_competition_round_ids(
             db, {row["competition_id"] for row in available_round_rows if row["competition_id"] is not None}
         )
@@ -3261,6 +3279,7 @@ def make_state(
                     "competitionId": old_round["competition_id"],
                     "competitionName": old_competition["name"] if old_competition else None,
                     "competitionSeason": old_competition["season"] if old_competition else None,
+                    "seasonYear": state_round_season(old_round, old_competition["season"] if old_competition else None),
                     "competitionRoundNumber": old_round["competition_round_number"],
                     "finalMatchId": old_final_match_id,
                     "prizePoolCents": (
@@ -3661,6 +3680,7 @@ def make_state(
                 "pixKey": user["pix_key"],
             },
             "teams": teams,
+            "currentSeason": current_catalog_season(),
             "availableRounds": [
                 {
                     "id": row["id"],
@@ -3670,6 +3690,7 @@ def make_state(
                     "competitionId": row["competition_id"],
                     "competitionName": row["competition_name"],
                     "competitionSeason": row["competition_season"],
+                    "seasonYear": state_round_season(row, row["competition_season"]),
                     "competitionRoundNumber": row["competition_round_number"],
                     "points": competition_round_points.get(row["id"]),
                     "preferredInCompetition": preferred_rounds.get(row["competition_id"]) == row["id"],
@@ -3708,6 +3729,7 @@ def make_state(
                 ),
                 "competitionName": competition["name"] if competition else None,
                 "competitionSeason": competition["season"] if competition else None,
+                "seasonYear": state_round_season(active_round, competition["season"] if competition else None) if active_round else None,
                 "competitionRoundCount": (
                     competition["round_count"] if competition else None
                 ),

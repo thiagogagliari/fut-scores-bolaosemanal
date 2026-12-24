@@ -3006,3 +3006,22 @@ a { color: inherit; text-decoration: none; }
   .logged-pool-toolbar .logged-pool-search { flex: 0 1 auto; width: 100%; max-width: none; }
   .catalog-season-picker select { min-height: 44px; font-size: 16px; }
 }
+
+/* Temporadas também na classificação e no histórico pessoal. */
+.ranking-filters {
+  grid-template-columns: minmax(180px, .75fr) minmax(0, 1.2fr) minmax(220px, 1fr);
+}
+.ranking-filters .catalog-season-picker,
+.history-filters .catalog-season-picker { width: 100%; min-width: 0; }
+.history-filter-controls {
+  grid-template-columns: minmax(180px, .75fr) minmax(0, 1.2fr) minmax(180px, 1fr);
+}
+@media (max-width: 920px) {
+  .ranking-filters, .history-filter-controls { grid-template-columns: minmax(0,1fr) minmax(0,1fr); }
+  .ranking-filters .ranking-pool-picker, .history-filter-controls .history-pool-filter { grid-column: 1 / -1; }
+}
+@media (max-width: 640px) {
+  .ranking-filters, .history-filter-controls { grid-template-columns: minmax(0,1fr); gap: 11px; }
+  .ranking-filters .ranking-pool-picker, .history-filter-controls .history-pool-filter { grid-column: auto; }
+  .history-filters .history-pool-filter select { font-size: 16px; }
+}
