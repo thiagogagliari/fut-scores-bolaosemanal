@@ -665,6 +665,21 @@ function formatMatchCardTime(iso) {
   });
 }
 
+// Apresentação compacta, mantendo o horário local e a contagem existente.
+function formatPickGameDate(iso) {
+  const parts = new Intl.DateTimeFormat("pt-BR", {
+    weekday: "short", day: "2-digit", month: "short", year: "numeric",
+  }).formatToParts(new Date(iso)).reduce((result, part) => {
+    result[part.type] = part.value;
+    return result;
+  }, {});
+  return `${parts.weekday.replace(/\./g, "")}, ${parts.day} ${parts.month.replace(/\./g, "")} ${parts.year} · ${formatMatchCardTime(iso)}`.toLocaleUpperCase("pt-BR");
+}
+
+function formatPickCountdown(label) {
+  return label.replace(/^Palpites fecham em /, "Fecha em ").replace(/(\d+) dias?\b/, "$1d").replace(/(\d+)min\b/, "$1m");
+}
+
 function readPoolLogo(file) {
   if (!file) return Promise.resolve(null);
   if (!/[.]?(png|jpe?g|webp)$/i.test(file.name) && !["image/png", "image/jpeg", "image/webp"].includes(file.type)) {
@@ -1002,6 +1017,14 @@ function startLiveScoreSync() {
   liveScoreTimer = window.setInterval(syncLiveScoreEvents, 60_000);
 }
 
+function renderPickGameCompetition(match) {
+  return `<header class="pick-game-competition"><svg class="pick-game-trophy" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M8 21h8m-4-4v4m-5-17h10v5a5 5 0 0 1-10 0V4Z"/><path d="M7 6H4v2a4 4 0 0 0 4 4m9-6h3v2a4 4 0 0 1-4 4"/></svg><span class="match-tournament">${escapeText(match.tournament || "Torneio não informado")}</span></header>`;
+}
+
+function renderPickGameKickoff(match) {
+  return `<span class="match-kickoff"><span class="pick-game-calendar" aria-hidden="true"></span><strong>${formatPickGameDate(match.startsAt)}</strong></span>`;
+}
+
 function renderMatches() {
   const matches = state.data.round.matches;
   if (!matches.length) return `<p class="empty-note">Ainda não há jogos para esta rodada.</p>`;
@@ -1089,30 +1112,38 @@ function renderMatches() {
         ? "Prazo de pagamento encerrado · não elegível nesta rodada"
       : locked ? "Sem palpite neste jogo"
         : "Preencha os dois placares para salvar";
-    return `<article class="match-card status-${matchStatus.className}${exactPick ? " exact-hit" : ""}" data-match-id="${match.id}">
-      <div class="match-meta">
-        <div class="match-meta-top${started ? " match-meta-live" : " match-meta-scheduled"}">${started ? "" : `<span class="match-kickoff"><strong>${formatMatchCardDate(match.startsAt)}</strong><span>${formatMatchCardTime(match.startsAt)}</span></span>`}<span class="match-status ${matchStatus.className}"${match.live ? ` data-match-clock data-starts-at="${escapeText(match.startsAt)}"` : ""}>${matchStatus.label}</span>${countdown ? `<span class="match-countdown${countdown.closed ? " closed" : ""}" data-match-countdown data-countdown-deadline="${escapeText(countdownDeadline)}">${countdown.label}</span>` : ""}</div>
-        <span class="match-tournament">${escapeText(match.tournament || "Torneio não informado")}</span>
-      </div>
-      ${boostControl ? `<div class="match-boost-controls">${boostControl}</div>` : ""}
-      <div class="match-row${showLiveScore ? " match-row-started" : ""}">
-        <div class="team"><span class="team-crest-slot">${teamCrest(match.home)}</span><span class="team-name">${escapeText(match.home)}</span></div>
-        ${hasFinalScore
-          ? `<div class="match-final-score"><strong>${match.homeResult} <i>×</i> ${match.awayResult}</strong></div>`
-          : showLiveScore && match.sofascoreId
-            ? `<div class="match-live-score${liveFinished ? " is-final" : ""}">
-                <span>${liveData ? escapeText(liveData.clockLabel || liveClock?.label || "PLACAR AO VIVO") : "PLACAR AO VIVO"}</span>
-                <strong>${liveData && liveData.homeScore !== null && liveData.awayScore !== null ? `${liveData.homeScore} <i>×</i> ${liveData.awayScore}` : "– × –"}</strong>
-              </div>`
-            : `<input class="score-input" type="number" min="0" max="20" inputmode="numeric" aria-label="Palpite de gols do ${escapeText(match.home)}" value="${homePick}" ${locked ? "disabled" : ""}>
-              <span class="score-separator">×</span>
-              <input class="score-input" type="number" min="0" max="20" inputmode="numeric" aria-label="Palpite de gols do ${escapeText(match.away)}" value="${awayPick}" ${locked ? "disabled" : ""}>`}
-        <div class="team"><span class="team-crest-slot">${teamCrest(match.away)}</span><span class="team-name">${escapeText(match.away)}</span></div>
-      </div>
-      ${showLiveScore ? `<div class="match-pick-recap"><span>Seu palpite</span><strong>${match.pick ? `${match.pick[0]} × ${match.pick[1]}` : "Não enviado"}</strong></div>` : ""}
-      ${pickStatus ? `<p class="pick-save-status${match.pick && !started ? " saved" : ""}" data-pick-status aria-live="polite">${pickStatus}</p>` : ""}
-      ${renderMatchPickDistribution(match)}
-      <p class="match-points">${resultLine}</p></article>`;
+    return `<article class="match-card status-${matchStatus.className}${exactPick ? " exact-hit" : ""} pick-game-card" data-match-id="${match.id}">
+      ${renderPickGameCompetition(match)}
+      <div class="pick-game-body">
+        <div class="match-meta">
+          ${renderPickGameKickoff(match)}
+          <div class="match-meta-top${started ? " match-meta-live" : " match-meta-scheduled"}">
+            <span class="match-status ${matchStatus.className}"${match.live && !hasFinalScore && !liveFinished && !liveUnavailable && !(liveInProgress && liveData.clockLabel) ? ` data-match-clock data-starts-at="${escapeText(match.startsAt)}"` : ""}>${escapeText(matchStatus.label)}</span>
+            ${countdown ? `<span class="match-countdown${countdown.closed ? " closed" : ""}" data-match-countdown data-countdown-style="compact" data-countdown-deadline="${escapeText(countdownDeadline)}">${formatPickCountdown(countdown.label)}</span>` : ""}
+          </div>
+        </div>
+        ${boostControl ? `<div class="match-boost-controls">${boostControl}</div>` : ""}
+        <div class="match-row${showLiveScore || hasFinalScore ? " match-row-started" : ""}">
+          <div class="team"><span class="team-crest-slot">${teamCrest(match.home)}</span><span class="team-name">${escapeText(match.home)}</span></div>
+          ${hasFinalScore
+            ? `<div class="match-final-score pick-game-score"><strong>${match.homeResult} <i>×</i> ${match.awayResult}</strong></div>`
+            : showLiveScore
+              ? `<div class="match-live-score pick-game-score${liveFinished ? " is-final" : ""}">
+                  <strong>${liveData && liveData.homeScore != null && liveData.awayScore != null ? `${liveData.homeScore} <i>×</i> ${liveData.awayScore}` : "– × –"}</strong>
+                  ${!liveData || liveData.homeScore == null || liveData.awayScore == null ? `<span class="pick-game-score-pending">Aguardando placar</span>` : ""}
+                </div>`
+              : `<div class="pick-score-fields">
+                  <input class="score-input" type="number" min="0" max="20" inputmode="numeric" aria-label="Palpite de gols do ${escapeText(match.home)}" value="${homePick}" ${locked ? "disabled" : ""}>
+                  <span class="score-separator">×</span>
+                  <input class="score-input" type="number" min="0" max="20" inputmode="numeric" aria-label="Palpite de gols do ${escapeText(match.away)}" value="${awayPick}" ${locked ? "disabled" : ""}>
+                </div>`}
+          <div class="team"><span class="team-crest-slot">${teamCrest(match.away)}</span><span class="team-name">${escapeText(match.away)}</span></div>
+        </div>
+        ${showLiveScore || hasFinalScore ? `<div class="match-pick-recap"><span>Seu palpite</span><strong>${match.pick ? `${match.pick[0]} × ${match.pick[1]}` : "Não enviado"}</strong></div>` : ""}
+        ${pickStatus ? `<p class="pick-save-status${match.pick && !started && !match.cancelled ? " saved" : ""}" data-pick-status aria-live="polite">${pickStatus}</p>` : ""}
+        ${renderMatchPickDistribution(match)}
+        <p class="match-points">${resultLine}</p>
+      </div></article>`;
   }).join("")}</div>`;
 }
 
@@ -1201,7 +1232,7 @@ function updateMatchClocks() {
     if (!timeLeft) return;
     countdown.hidden = timeLeft.closed;
     if (timeLeft.closed) return;
-    countdown.textContent = timeLeft.label;
+    countdown.textContent = countdown.dataset.countdownStyle === "compact" ? formatPickCountdown(timeLeft.label) : timeLeft.label;
     countdown.classList.remove("closed");
   });
   if (!app.querySelector("[data-match-clock], [data-match-countdown]")) stopMatchClockTimer();
@@ -1292,19 +1323,25 @@ function renderFinishedRoundAnnouncement() {
             <span>${escapeText(winner.name)}</span><strong>${pick}</strong>
             <small>${match.cancelled ? "Jogo anulado · 0 pontos" : `${winner.points} pt${winner.boosted ? " · bônus 2×" : ""}${winner.exact ? " · Placar exato" : ""}`}</small>${renderPointBreakdown(winner.breakdown)}</div>`;
         }).join("");
-      return `<article class="round-result-match${exactClass}${match.cancelled ? " match-cancelled" : ""}">
-          <div class="round-result-match-title">
-            <div class="round-result-teams">
-              <span class="round-result-team">${teamCrest(match.home, "round-result-crest")}<strong>${escapeText(match.home)}</strong></span>
-              <strong class="round-result-final-score">${match.cancelled ? "Anulado" : `${match.homeResult} × ${match.awayResult}`}</strong>
-              <span class="round-result-team">${teamCrest(match.away, "round-result-crest")}<strong>${escapeText(match.away)}</strong></span>
-            </div></div>
-          <small class="round-result-match-meta">${formatKickoff(match.startsAt)} · ${escapeText(match.tournament || "Torneio não informado")}</small>
-        <div class="round-result-picks">
-          <div class="round-result-pick${match.userExact ? " exact-pick" : ""}">
-            <span>Seu palpite</span><strong>${userPick}</strong>
-            <small>${match.cancelled ? "Jogo anulado · 0 pontos" : `${match.userPoints} pt${match.userBoosted ? " · bônus 2×" : ""}${match.userExact ? " · Placar exato" : ""}`}</small>${renderPointBreakdown(match.userBreakdown)}</div>
-          ${championPicks}</div></article>`;
+      return `<article class="round-result-match${exactClass}${match.cancelled ? " match-cancelled status-cancelled" : " status-finished"} pick-game-card">
+        ${renderPickGameCompetition(match)}
+        <div class="pick-game-body">
+          <div class="match-meta">
+            ${renderPickGameKickoff(match)}
+            <div class="match-meta-top"><span class="match-status ${match.cancelled ? "cancelled" : "finished"}">${match.cancelled ? "Anulado" : "Finalizado"}</span></div>
+          </div>
+          <div class="match-row match-row-started">
+            <div class="team"><span class="team-crest-slot">${teamCrest(match.home)}</span><span class="team-name">${escapeText(match.home)}</span></div>
+            <div class="match-final-score pick-game-score"><strong>${match.cancelled || match.homeResult == null || match.awayResult == null ? "– × –" : `${match.homeResult} <i>×</i> ${match.awayResult}`}</strong></div>
+            <div class="team"><span class="team-crest-slot">${teamCrest(match.away)}</span><span class="team-name">${escapeText(match.away)}</span></div>
+          </div>
+          <div class="round-result-picks">
+            <div class="round-result-pick${match.userExact ? " exact-pick" : ""}">
+              <span>Seu palpite</span><strong>${userPick}</strong>
+              <small>${match.cancelled ? "Jogo anulado · 0 pontos" : `${match.userPoints} pt${match.userBoosted ? " · bônus 2×" : ""}${match.userExact ? " · Placar exato" : ""}`}</small>${renderPointBreakdown(match.userBreakdown)}</div>
+            ${championPicks}
+          </div>
+        </div></article>`;
     }).join("")}</div>
   </section>`;
 }
@@ -1328,11 +1365,11 @@ function renderPicks() {
   return `<div>
     ${round.picksLocked ? `<p class="round-picks-locked" role="status">O prazo de pagamento terminou no início do primeiro jogo válido. Você pode acompanhar a rodada e a classificação, mas não pode palpitar nesta rodada.</p>` : ""}
     <div class="content-grid">
-      <section class="panel">
+      <section class="panel pick-games-panel">
         <div class="panel-heading pick-panel-heading"><div><h2>Meus palpites</h2><span class="subtle">${weeklyWalletInsufficient ? "Confira os jogos desta rodada." : "Cada jogo é salvo automaticamente quando os dois placares forem preenchidos."}</span>
           <div class="pick-progress">
             <progress class="pick-progress-bar" data-pick-progress-bar max="100" value="${progress}" aria-label="Progresso dos palpites">${progress}%</progress>
-            <small data-pick-progress-label>${progressLabel}</small>
+            <div class="pick-progress-details"><small data-pick-progress-label>${progressLabel}</small><strong data-pick-progress-percent${openMatches.length ? "" : " hidden"}>${progress}%</strong></div>
           </div>
         </div></div>
       ${renderMatches()}</section>${renderRules()}</div>
@@ -3250,6 +3287,11 @@ function updatePickProgress() {
   }).length;
   const percent = openMatches.length ? Math.round(complete / openMatches.length * 100) : 0;
   progress.querySelector("[data-pick-progress-bar]").value = percent;
+  const progressPercent = progress.querySelector("[data-pick-progress-percent]");
+  if (progressPercent) {
+    progressPercent.textContent = `${percent}%`;
+    progressPercent.hidden = !openMatches.length || round.picksLocked;
+  }
   progress.querySelector("[data-pick-progress-label]").textContent =
     openMatches.length ? `${complete} de ${openMatches.length} jogos com palpite preenchido` : (
       round.status === "finished"

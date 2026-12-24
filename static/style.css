@@ -2578,3 +2578,388 @@ a { color: inherit; text-decoration: none; }
   .auth-policy-links a { min-height: 40px; }
   .auth-policy-confirmation { font-size: 12px; min-height: 44px; }
 }
+
+/* Cards de palpites — visual aprovado. Escopo exclusivo da aba Meus palpites. */
+.pick-games-panel {
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.pick-games-panel .pick-panel-heading {
+  padding: 4px 2px 18px;
+  border: 0;
+}
+.pick-games-panel .pick-panel-heading h2 { font-size: clamp(20px, 2.2vw, 26px); }
+.pick-games-panel .pick-panel-heading .subtle { display: block; margin-top: 4px; line-height: 1.5; }
+.pick-games-panel .pick-progress { max-width: none; margin-top: 13px; gap: 6px; }
+.pick-games-panel .pick-progress-bar { height: 8px; background: #284657; }
+.pick-games-panel .pick-progress-details { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.pick-games-panel .pick-progress-details small,
+.pick-games-panel .pick-progress-details strong { color: #c5d2dc; font-size: 12px; }
+.pick-games-panel .pick-progress-details strong { font-variant-numeric: tabular-nums; }
+.pick-games-panel .match-list { min-width: 0; gap: 13px; padding: 0; }
+
+:is(.match-list, .round-result-matches) .pick-game-card {
+  --pick-crest-size: 76px;
+  --pick-field-size: 58px;
+  --pick-score-gap: 8px;
+  min-width: 0;
+  overflow: hidden;
+  padding: 0;
+  border: 1px solid #50849a;
+  border-radius: 15px;
+  background: linear-gradient(145deg, #081e29, #061720 75%);
+  box-shadow: none;
+  font-family: inherit;
+}
+:is(.match-list, .round-result-matches) .pick-game-card:hover { transform: none; border-color: #6ba0b3; }
+:is(.match-list, .round-result-matches) .pick-game-card.status-live,
+:is(.match-list, .round-result-matches) .pick-game-card.status-halftime { border-color: #d95e6b; }
+:is(.match-list, .round-result-matches) .pick-game-card.status-finished { border-color: #508cb6; }
+:is(.match-list, .round-result-matches) .pick-game-card.status-cancelled { border-color: #a08152; }
+:is(.match-list, .round-result-matches) .pick-game-card.exact-hit { border-color: #36c77e; background: linear-gradient(145deg, #10372a, #081d26 75%); }
+.pick-game-card .pick-game-competition {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  min-height: 43px;
+  padding: 10px 16px 10px 24px;
+  border-bottom: 1px solid #315464;
+  border-radius: 0 0 12px 12px;
+  background: linear-gradient(110deg, #0b2936, #102b37);
+}
+.pick-game-card .pick-game-competition::before {
+  position: absolute;
+  inset: 9px auto 9px 9px;
+  width: 4px;
+  border-radius: 10px;
+  background: #43f498;
+  content: "";
+}
+.pick-game-card .pick-game-trophy {
+  flex: 0 0 auto;
+  width: 18px;
+  height: 18px;
+  color: #56f397;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.pick-game-card .pick-game-competition .match-tournament {
+  color: var(--text);
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  font-weight: 800;
+  line-height: 1.35;
+  text-align: left;
+  text-transform: uppercase;
+}
+.pick-game-card .pick-game-body { min-width: 0; padding: 13px 16px 14px; }
+.pick-game-card .match-meta { gap: 9px; margin: 0 0 10px; }
+.pick-game-card .match-kickoff {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.pick-game-card .match-kickoff > strong { color: #f3f6fb; font-size: 13px; letter-spacing: .15px; }
+.pick-game-card .pick-game-calendar {
+  position: relative;
+  width: 14px;
+  height: 13px;
+  flex: 0 0 14px;
+  border: 1.5px solid currentColor;
+  border-radius: 2px;
+  color: #dce8ee;
+}
+.pick-game-card .pick-game-calendar::before {
+  position: absolute;
+  top: 2px;
+  left: 0;
+  right: 0;
+  border-top: 1.5px solid currentColor;
+  content: "";
+}
+.pick-game-card .pick-game-calendar::after {
+  position: absolute;
+  height: 3px;
+  width: 5px;
+  top: -4px;
+  left: 2px;
+  border-left: 1.5px solid currentColor;
+  border-right: 1.5px solid currentColor;
+  content: "";
+}
+.pick-game-card .match-meta-top {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 6px 10px;
+  text-align: center;
+}
+.pick-game-card .match-status,
+.pick-game-card .match-countdown {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  max-width: 100%;
+  min-height: 25px;
+  padding: 4px 10px;
+  border: 1px solid #365363;
+  border-radius: 99px;
+  background: #132b36;
+  font-size: 11px;
+  line-height: 1.35;
+  font-weight: 800;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.pick-game-card .match-status.open,
+.pick-game-card .match-countdown { color: #87f6af; border-color: #2b8b5a; background: #092c20; }
+.pick-game-card .match-status.live,
+.pick-game-card .match-status.halftime { color: #ff6471; border-color: #a64652; background: #351d26; }
+.pick-game-card .match-status.finished { color: #86c6ff; border-color: #487eb0; background: #142b40; }
+.pick-game-card .match-status.cancelled,
+.pick-game-card .match-countdown.closed { color: #f0c98c; border-color: #906d3e; background: #30271b; }
+.pick-game-card .match-status.closed { color: #c2cdd8; }
+.pick-game-card .match-countdown { gap: 6px; font-variant-numeric: tabular-nums; }
+.pick-game-card .match-countdown::before {
+  flex: 0 0 12px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 1.5px solid currentColor;
+  background: linear-gradient(currentColor,currentColor) center 2px / 1px 4px no-repeat,
+              linear-gradient(currentColor,currentColor) 4px 6px / 3px 1px no-repeat;
+  content: "";
+}
+.pick-game-card .match-countdown[hidden] { display: none; }
+.pick-game-card .match-boost-controls { margin: 0 0 10px; }
+.pick-game-card .match-boost-button,
+.pick-game-card .match-boost-tag {
+  min-height: 32px;
+  max-width: 100%;
+  padding: 6px 14px;
+  border: 1px solid #67e9a4;
+  background: #092720;
+  color: #91f4b8;
+  font-size: 12px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.pick-game-card .match-boost-button.selected,
+.pick-game-card .match-boost-tag {
+  border-color: #ffda58;
+  background: #362e12;
+  color: #ffda58;
+}
+.pick-game-card .match-boost-button:hover { filter: brightness(1.15); }
+:is(.match-list, .round-result-matches) .pick-game-card .match-row {
+  display: grid;
+  grid-template-columns: minmax(0,1fr) auto minmax(0,1fr);
+  align-items: start;
+  gap: var(--pick-score-gap);
+  max-width: 500px;
+  width: 100%;
+  min-width: 0;
+  margin: 0 auto;
+}
+.pick-game-card .match-row .team {
+  display: grid;
+  justify-items: center;
+  align-items: start;
+  align-content: start;
+  min-width: 0;
+  width: 100%;
+  gap: 6px;
+}
+:is(.match-list, .round-result-matches) .pick-game-card .match-row .team-crest-slot { display: grid; place-items: center; width: 100%; min-height: var(--pick-crest-size); }
+:is(.match-list, .round-result-matches) .pick-game-card .match-row .team-badge {
+  width: var(--pick-crest-size);
+  height: var(--pick-crest-size);
+  max-width: 100%;
+  flex: none;
+}
+:is(.match-list, .round-result-matches) .pick-game-card .match-row .team-badge .team-logo { inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.pick-game-card .team-name {
+  min-width: 0;
+  max-width: 100%;
+  color: #f4f7fa;
+  font-size: 15px;
+  line-height: 1.3;
+  font-weight: 800;
+  white-space: normal;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.pick-game-card .pick-score-fields {
+  display: grid;
+  grid-template-columns: var(--pick-field-size) 16px var(--pick-field-size);
+  align-items: center;
+  gap: 7px;
+  margin-top: calc((var(--pick-crest-size) - var(--pick-field-size)) / 2);
+}
+.pick-game-card .match-row .score-input {
+  width: 100%;
+  min-width: 0;
+  height: var(--pick-field-size);
+  padding: 0;
+  border: 1px solid #6a9db1;
+  border-radius: 12px;
+  background: #04141c;
+  color: #fff;
+  font-family: inherit;
+  font-size: 27px;
+  font-weight: 900;
+  font-style: normal;
+  font-variant-numeric: tabular-nums;
+  appearance: textfield;
+  -moz-appearance: textfield;
+}
+.pick-game-card .match-row .score-input::-webkit-inner-spin-button,
+.pick-game-card .match-row .score-input::-webkit-outer-spin-button { appearance: none; margin: 0; }
+.pick-game-card .match-row .score-input:focus { border-color: var(--green); }
+.pick-game-card .match-row .score-input:disabled { border-color: #385161; color: #acbcc7; background: #0b202b; opacity: 1; }
+.pick-game-card .score-separator { color: #dfe7ee; font-size: 19px; font-weight: 700; line-height: 1; }
+.pick-game-card .pick-game-score {
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: 5px;
+  min-width: calc(2 * var(--pick-field-size) + 16px);
+  max-width: 100%;
+  min-height: var(--pick-crest-size);
+  margin: 0;
+  padding: 3px 0;
+  border: 0;
+  background: transparent;
+  text-align: center;
+}
+.pick-game-card .pick-game-score > strong {
+  display: block;
+  color: #ff5964;
+  font-family: inherit;
+  font-style: normal;
+  font-size: 34px;
+  font-weight: 900;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.pick-game-card .pick-game-score i { padding: 0 3px; color: #dce6ee; font-style: normal; font-size: .62em; }
+.pick-game-card .match-final-score > strong,
+.pick-game-card .match-live-score.is-final > strong { color: #7bbfff; }
+.pick-game-card.exact-hit .pick-game-score > strong { color: #83f2a9; }
+.pick-game-card .match-live-score > .pick-game-score-pending { color: #aebfc9; font-size: 10px; font-weight: 700; line-height: 1.35; letter-spacing: 0; text-transform: none; }
+.pick-game-card .match-pick-recap {
+  flex-direction: row;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 7px;
+  margin: 9px 0 0;
+  font-size: 12px;
+}
+.pick-game-card .match-pick-recap strong { padding: 4px 10px; border-radius: 7px; background: #142b36; font-size: 14px; font-weight: 800; }
+.pick-game-card .pick-save-status {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 7px;
+  margin: 11px 0 0;
+  color: #b6c6d0;
+  font-size: 13px;
+  line-height: 1.4;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.pick-game-card .pick-save-status.saved { color: #81f4a9; }
+.pick-game-card .pick-save-status.saved::before {
+  flex: 0 0 17px;
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: #4df497;
+  color: #052319;
+  font-family: inherit;
+  font-weight: 900;
+  font-size: 12px;
+  content: "✓";
+}
+.pick-game-card .pick-save-status.saving { color: #ffdb78; }
+.pick-game-card .pick-save-status.save-error { color: #ff9ca5; }
+.pick-game-card .match-points {
+  margin: 11px 0 0;
+  padding: 9px 0 0;
+  border-top: 1px solid #3c5b69;
+  text-align: center;
+}
+.pick-game-card .match-criteria, .pick-game-card .match-result-note { color: #b8c8d2; font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.pick-game-card.exact-hit .match-criteria { color: #a9edc2; }
+
+@media (max-width: 800px) {
+  :is(.match-list, .round-result-matches) .pick-game-card { --pick-crest-size: 56px; --pick-field-size: 44px; --pick-score-gap: 6px; border-radius: 13px; }
+  .pick-games-panel .pick-panel-heading { padding: 2px 1px 13px; }
+  .pick-games-panel .match-list { gap: 11px; }
+  .pick-game-card .pick-game-competition { min-height: 33px; padding: 7px 10px 7px 19px; gap: 7px; }
+  .pick-game-card .pick-game-competition::before { inset: 6px auto 6px 6px; width: 3px; }
+  .pick-game-card .pick-game-trophy { width: 15px; height: 15px; }
+  .pick-game-card .pick-game-competition .match-tournament { font-size: 11px; }
+  .pick-game-card .pick-game-body { padding: 10px 10px 11px; }
+  .pick-game-card .match-kickoff > strong { font-size: 11px; }
+  .pick-game-card .match-meta { gap: 7px; margin-bottom: 8px; }
+  .pick-game-card .match-status, .pick-game-card .match-countdown { min-height: 23px; font-size: 10px; padding: 3px 7px; }
+  .pick-game-card .match-boost-button, .pick-game-card .match-boost-tag { min-height: 32px; padding: 6px 11px; font-size: 11px; }
+  .pick-game-card .match-boost-controls { margin-bottom: 8px; }
+  .pick-game-card .team-name { font-size: 12px; }
+  .pick-game-card .pick-score-fields { grid-template-columns: var(--pick-field-size) 12px var(--pick-field-size); gap: 5px; }
+  .pick-game-card .match-row .score-input { font-size: 21px; border-radius: 9px; }
+  .pick-game-card .score-separator { font-size: 16px; }
+  .pick-game-card .pick-game-score { min-width: calc(2 * var(--pick-field-size) + 12px); }
+  .pick-game-card .pick-game-score > strong { font-size: 28px; }
+  .pick-game-card .pick-save-status { font-size: 12px; margin-top: 8px; }
+  .pick-game-card .match-criteria, .pick-game-card .match-result-note { font-size: 11px; }
+  .pick-game-card .match-pick-share-list { grid-template-columns: minmax(0,1fr); }
+}
+@media (max-width: 360px) {
+  :is(.match-list, .round-result-matches) .pick-game-card { --pick-crest-size: 50px; --pick-field-size: 42px; --pick-score-gap: 4px; }
+  .pick-game-card .pick-game-body { padding-inline: 8px; }
+  .pick-game-card .team-name { font-size: 11px; }
+  .pick-game-card .match-meta-top { gap: 5px; }
+  .pick-game-card .match-live-score > .pick-game-score-pending { font-size: 9px; }
+}
+
+/* Mesmo card no relatório da rodada concluída, preservando os palpites premiados. */
+.round-result-matches .pick-game-card .round-result-picks {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid #3c5b69;
+}
+.round-result-matches .pick-game-card .round-result-pick {
+  min-width: 0;
+  grid-template-columns: minmax(0,1fr) auto minmax(0,auto);
+}
+.round-result-matches .pick-game-card .round-result-pick > span,
+.round-result-matches .pick-game-card .round-result-pick > small {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 480px) {
+  .round-result-matches .pick-game-card .round-result-pick {
+    grid-template-columns: minmax(0,1fr) auto;
+  }
+  .round-result-matches .pick-game-card .round-result-pick > small { grid-column: 1 / -1; text-align: left; }
+}
