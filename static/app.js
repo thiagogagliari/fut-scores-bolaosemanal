@@ -43,16 +43,74 @@ async function api(path, options = {}) {
   return payload;
 }
 
-async function fetchUserState(roundId = state.selectedPoolRoundId) {
+async function fetchUserState(roundId = state.selectedPoolRoundId, optimized = Boolean(state.data?.optimized), brief = false) {
   const requestedRoundId = roundId;
   const path = roundId === null
     ? "/api/state"
     : `/api/state?roundId=${encodeURIComponent(roundId)}`;
-  const data = await api(path);
-  if (requestedRoundId === null && state.selectedPoolRoundId === null) {
+  const data = await api(path + (optimized ? (path.includes("?") ? "&" : "?") + "view=" + (brief ? "brief" : "round") : ""));
+  // Dados parciais não substituem o histórico já consultado nem os palpites
+  // visíveis. Somente o mesmo usuário pode reutilizar os dados em memória.
+  if (data.optimized && state.data?.user?.id === data.user?.id) {
+    if (data.brief) {
+      const points = new Map((state.data.availableRounds || []).map(item => [item.id, item.points]));
+      data.availableRounds = (data.availableRounds || []).map(item => ({...item, points: points.get(item.id)}));
+      const {brief: _, ...rest} = data;
+      return {...state.data, ...rest};
+    }
+    data.history = state.data.history || [];
+    data.summary = state.data.summary || data.summary;
+    data.historySeasons = state.data.historySeasons || [];
+    data.loadedHistorySeason = state.data.loadedHistorySeason;
+  }
+  if (requestedRoundId === null && state.selectedPoolRoundId === null && data.round) {
     state.selectedPoolRoundId = data.round.id ?? null;
   }
   return data;
+}
+
+let historyLoadSerial = 0;
+async function loadHistorySeason(season, force = false) {
+  if (!state.data?.optimized) return true;
+  const userId = state.user?.id;
+  const chosen = season || currentUserSeason();
+  if (!force && state.data.loadedHistorySeason === chosen && Date.now() - (state.historyLoadedAt || 0) < 30_000) return true;
+  const serial = ++historyLoadSerial;
+  try {
+    const data = await api(`/api/state?view=history&season=${encodeURIComponent(chosen)}`);
+    if (serial !== historyLoadSerial || state.user?.id !== userId) return false;
+    state.data = {...state.data, ...data, loadedHistorySeason: chosen};
+    state.historyLoadedAt = Date.now();
+    return true;
+  } catch(error) {
+    if (serial === historyLoadSerial) toast(error.message, true);
+    return false;
+  }
+}
+
+let catalogLoadSerial = 0;
+function fetchCatalog(season = state.catalogSeason, compact = true) {
+  if (!compact) return api("/api/public/boloes");
+  return api(`/api/public/boloes?compact=1&season=${encodeURIComponent(season || currentUserSeason())}`);
+}
+function fetchCatalogDetail(kind, id, compact) {
+  return api(`/api/public/boloes/${kind}/${encodeURIComponent(id)}${compact ? "?compact=1" : ""}`);
+}
+async function changeCatalogSeason(scope, season) {
+  const catalog = scope === "logged" ? state.loggedCatalog : state.publicCatalog;
+  if (!catalogSeasonView(catalog || {}).seasons.includes(season)) return;
+  if (catalog?.loadedSeason !== undefined) {
+    const serial = ++catalogLoadSerial;
+    try {
+      const data = await fetchCatalog(season);
+      if (serial !== catalogLoadSerial || (scope === "logged" && (!state.user || state.tab !== "boloes")) || (scope === "public" && (state.user || state.authVisible))) return;
+      if (scope === "logged") state.loggedCatalog = data;
+      else state.publicCatalog = data;
+      selectCatalogSeason(data, season);
+    } catch (error) { toast(error.message, true); }
+  } else selectCatalogSeason(catalog || {}, season);
+  if (scope === "logged") renderApp();
+  else renderPublicHome();
 }
 
 function preferredLoggedCompetitionRound(competitionId, status) {
@@ -127,7 +185,7 @@ function catalogSeasonView(catalog) {
     // atual. Encerradas sem ano identificável permanecem consultáveis à parte.
     return { ...item, catalogSeason: year || (item.status === "active" ? current : "unknown") };
   });
-  const seasons = [...new Set([current, "2026", ...items.map(item => item.catalogSeason)])]
+  const seasons = [...new Set([current, "2026", ...(catalog.seasons || []), ...items.map(item => item.catalogSeason)])]
     .sort((a, b) => a === "unknown" ? 1 : b === "unknown" ? -1 : Number(b) - Number(a));
   const selected = seasons.includes(state.catalogSeason) ? state.catalogSeason : current;
   return { current, seasons, selected, items: items.filter(item => item.catalogSeason === selected) };
@@ -432,8 +490,7 @@ function renderPublicHome() {
       <section class="public-bottom-cta"><div><p class="eyebrow">Faça parte da disputa</p><h2>Entre para o FUTSCORES</h2><p>Crie seu perfil para enviar palpites, acompanhar sua pontuação e disputar premiações.</p></div><button class="primary-button" type="button" data-public-auth="register">Criar meu perfil</button></section>
     </main>${renderInstitutionalFooter()}`;
   app.querySelector("[data-public-season]")?.addEventListener("change", event => {
-    selectCatalogSeason(catalog, event.currentTarget.value);
-    renderPublicHome();
+    void changeCatalogSeason("public", event.currentTarget.value);
   });
   app.querySelectorAll("[data-public-filter]").forEach((button) => button.addEventListener("click", () => {
     state.publicFilter = button.dataset.publicFilter;
@@ -447,7 +504,7 @@ function renderPublicHome() {
   app.querySelectorAll("[data-public-detail]").forEach((button) => button.addEventListener("click", async () => {
     const [kind, id] = button.dataset.publicDetail.split(":");
     try {
-      state.publicDetail = await api(`/api/public/boloes/${kind}/${encodeURIComponent(id)}`);
+      state.publicDetail = await fetchCatalogDetail(kind, id, catalog.loadedSeason !== undefined);
       state.loggedDetail = false;
       state.publicDetailTab = "matches";
       state.publicDetailRound = getInitialPublicDetailRound(state.publicDetail);
@@ -625,7 +682,7 @@ function renderAuth() {
 
 async function openInitialPlayerCatalog() {
   const [pixPayment, catalog] = await Promise.all([
-    api("/api/payment-info"), api("/api/public/boloes"),
+    api("/api/payment-info"), fetchCatalog(null, Boolean(state.data?.optimized)),
   ]);
   state.pixPayment = pixPayment;
   state.loggedCatalog = catalog;
@@ -668,13 +725,14 @@ async function submitAuth(event) {
     state.historyPage = 1;
     state.selectedHistory = null;
     state.historyQuery = "";
-    state.data = await fetchUserState();
+    state.data = await fetchUserState(null, true);
+    state.teams = state.data.teams || state.teams;
     shownWalletActivityIds.clear();
     observeWalletActivity(state.data.walletActivity || [], true);
     state.withdrawalRequestKey = null;
     state.withdrawalSubmitting = false;
     if (state.user.role === "admin") {
-      state.adminData = await api("/api/admin");
+      state.adminData = await fetchAdminData();
       state.tab = "admin";
     } else {
       await openInitialPlayerCatalog();
@@ -1492,7 +1550,7 @@ function getPlayerProfileStats(userId) {
   };
   const rounds = [
     currentRound,
-    ...state.data.history.filter((round) => round.id !== currentRound.id),
+    ...(state.profileHistory || state.data.history || []).filter((round) => round.id !== currentRound.id),
   ];
   const performances = rounds.flatMap((round) => {
     const standing = round.standings.find((member) => member.id === userId);
@@ -1657,7 +1715,7 @@ function roundSeasonKey(round, current = currentUserSeason()) {
 
 function roundSeasonView(rounds, chosen) {
   const current = currentUserSeason();
-  const years = [...new Set([current, "2026", ...rounds.map(round => roundSeasonKey(round, current))])]
+  const years = [...new Set([current, "2026", ...(state.data?.historySeasons || []), ...rounds.map(round => roundSeasonKey(round, current))])]
     .sort((a, b) => a === "unknown" ? 1 : b === "unknown" ? -1 : Number(b) - Number(a));
   const selected = years.includes(chosen) ? chosen : current;
   return { current, seasons: years, selected, items: rounds.filter(round => roundSeasonKey(round, current) === selected) };
@@ -1787,6 +1845,8 @@ async function selectRankingSeason(season) {
   const view = rankingSeasonView();
   if (!view.seasons.includes(season) || season === view.selected) return;
   const kind = getRankingKind();
+  if (state.data.optimized && !await loadHistorySeason(season)) return;
+  if (state.tab !== "ranking") return;
   state.rankingSeason = season === view.current ? null : season;
   // Invalida uma eventual consulta da temporada anterior, inclusive se esta
   // temporada estiver vazia, para evitar que uma resposta tardia mude a seleção.
@@ -1798,9 +1858,12 @@ async function selectRankingSeason(season) {
 }
 
 async function openRankingForCurrentPool(explicitPool = false) {
+  const oldTab = state.tab;
   state.tab = "ranking";
   const current = state.data.round;
   state.rankingSeason = explicitPool && current.id != null ? roundSeasonKey(current) : null;
+  if (state.data.optimized && !await loadHistorySeason(state.rankingSeason || currentUserSeason())) { if (state.tab === "ranking") state.tab = oldTab; return; }
+  if (state.tab !== "ranking") return;
   state.rankingKind = null;
   clearRankingSelection();
   const target = chooseRankingSeasonTarget(rankingRoundKind(current));
@@ -2566,8 +2629,26 @@ const adminSections = [
   ["registry", "Cadastros"],
 ];
 
-function selectAdminSection(section, focusNav = false, target = "") {
+function fetchAdminData(section = state.adminSection, season = state.adminSeason) {
+  return state.data?.optimized
+    ? api(`/api/admin?section=${encodeURIComponent(section)}&season=${encodeURIComponent(season || currentUserSeason())}`)
+    : api("/api/admin");
+}
+
+let adminLoadSerial = 0;
+async function selectAdminSection(section, focusNav = false, target = "") {
   if (state.user?.role !== "admin" || state.tab !== "admin" || !adminSections.some(([key]) => key === section)) return;
+  if (state.adminData?.optimized && state.adminData.section !== section) {
+    const serial = ++adminLoadSerial;
+    const userId = state.user.id;
+    try {
+      const data = await fetchAdminData(section);
+      if (serial !== adminLoadSerial || state.user?.id !== userId || state.tab !== "admin") return;
+      state.adminData = data;
+      state.adminSection = section;
+      renderApp();
+    } catch (error) { toast(error.message, true); return; }
+  } else ++adminLoadSerial;
   state.adminSection = section;
   for (const panel of app.querySelectorAll("[data-admin-section-panel]")) {
     panel.hidden = panel.dataset.adminSectionPanel !== section;
@@ -2592,6 +2673,7 @@ function selectAdminSection(section, focusNav = false, target = "") {
 }
 
 function renderAdminSection(key, content) {
+  if (state.adminData?.optimized && state.adminSection !== key) return "";
   return `<section class="admin-section-content admin-section-${key}" id="admin-section-${key}" data-admin-section-panel="${key}" aria-labelledby="admin-section-button-${key}"${state.adminSection === key ? "" : " hidden"}>${content}</section>`;
 }
 
@@ -2608,7 +2690,7 @@ function adminSeasonView() {
   const competitionYears = new Map(allCompetitions.map(item => [item.id, adminCompetitionSeason(item, current)]));
   // Todas as rodadas pertencem à temporada do campeonato, inclusive após a virada do ano.
   const roundYear = round => competitionYears.get(round.competitionId) || roundSeasonKey(round, current);
-  const seasons = [...new Set([current, "2026", ...allRounds.map(roundYear), ...competitionYears.values()])]
+  const seasons = [...new Set([current, "2026", ...(data.seasons || []), ...allRounds.map(roundYear), ...competitionYears.values()])]
     .sort((a, b) => a === "unknown" ? 1 : b === "unknown" ? -1 : Number(b) - Number(a));
   const selected = seasons.includes(state.adminSeason) ? state.adminSeason : current;
   return {
@@ -2635,6 +2717,9 @@ function selectAdminSeason(season) {
 }
 
 function adminRoundSelection(view) {
+  if (state.adminData?.optimized && !["overview", "rounds", "prizes"].includes(state.adminData.section)) {
+    return {roundFilter: state.selectedAdminCompetition, orderedFilteredRounds: [], selected: null};
+  }
   const modeOptions = ["all", "weekly", ...view.competitions
     .filter(item => item.rounds?.length).map(item => `competition:${item.id}`)];
   const roundFilter = modeOptions.includes(state.selectedAdminCompetition)
@@ -3132,7 +3217,7 @@ function renderApp() {
   app.querySelector("[data-notices-refresh], [data-agenda-refresh]")?.addEventListener("click", async (event) => {
     const button = event.currentTarget;
     button.disabled = true;
-    try { await syncUserState(); }
+    try { await syncUserState(true); }
     finally { button.disabled = false; }
   });
   app.querySelectorAll("[data-history-participation]").forEach(button => button.addEventListener("click", () => {
@@ -3144,10 +3229,12 @@ function renderApp() {
     renderApp();
     app.querySelector(`[data-history-participation="${value}"]`)?.focus({ preventScroll: true });
   }));
-  app.querySelector("[data-history-season]")?.addEventListener("change", event => {
+  app.querySelector("[data-history-season]")?.addEventListener("change", async event => {
     const season = event.currentTarget.value;
     const view = roundSeasonView(state.data.history || [], state.historySeason);
     if (state.user.role !== "player" || !view.seasons.includes(season)) return;
+    if (state.data.optimized && !await loadHistorySeason(season)) return;
+    if (state.tab !== "history") return;
     state.historySeason = season === view.current ? null : season;
     state.historyPoolFilter = "all";
     state.historyPage = 1;
@@ -3207,8 +3294,7 @@ function renderApp() {
     if (!await selectRankingRound(id) && state.tab === "ranking") renderApp();
   });
   app.querySelector("[data-logged-season]")?.addEventListener("change", event => {
-    selectCatalogSeason(state.loggedCatalog || {}, event.currentTarget.value);
-    renderApp();
+    void changeCatalogSeason("logged", event.currentTarget.value);
   });
   app.querySelectorAll("[data-logged-pool-filter]").forEach((button) => button.addEventListener("click", () => {
     state.publicFilter = button.dataset.loggedPoolFilter;
@@ -3230,7 +3316,7 @@ function renderApp() {
     state.loggedDetailReturnTab = state.tab;
     button.disabled = true;
     try {
-      state.publicDetail = await api(`/api/public/boloes/${kind}/${encodeURIComponent(id)}`);
+      state.publicDetail = await fetchCatalogDetail(kind, id, Boolean(state.data?.optimized));
       state.loggedDetail = true;
       state.publicDetailTab = "matches";
       state.publicDetailRound = getInitialPublicDetailRound(state.publicDetail);
@@ -3247,7 +3333,7 @@ function renderApp() {
       state.data = await fetchUserState();
       state.user = state.data.user;
       state.teams = state.data.teams;
-      state.loggedCatalog = await api("/api/public/boloes");
+      state.loggedCatalog = await fetchCatalog(state.catalogSeason, Boolean(state.data?.optimized));
       renderApp();
       toast("Solicitação enviada. A inscrição será confirmada após a conferência do pagamento.");
     } catch (error) {
@@ -3372,8 +3458,18 @@ function renderApp() {
     state.compareOpen = true;
     renderApp();
   }));
-  app.querySelectorAll("[data-player-profile]").forEach((button) => button.addEventListener("click", () => {
-    state.playerProfileId = Number(button.dataset.playerProfile);
+  app.querySelectorAll("[data-player-profile]").forEach((button) => button.addEventListener("click", async () => {
+    const userId = state.user?.id;
+    const playerId = Number(button.dataset.playerProfile);
+    state.profileHistory = null;
+    if (state.data.optimized) {
+      try {
+        const data = await api("/api/state?view=history&season=all");
+        if (state.user?.id !== userId || state.tab !== "ranking") return;
+        state.profileHistory = data.history;
+      } catch (error) { toast(error.message, true); return; }
+    }
+    state.playerProfileId = playerId;
     state.compareOpen = false;
     renderApp();
   }));
@@ -3439,16 +3535,19 @@ async function selectTab(tab) {
   if (tab !== "ranking") state.playerProfileId = null;
   try {
     if (tab === "ranking") {
-      if (state.tab !== "ranking") await openRankingForCurrentPool();
+      if (state.tab !== "ranking") {
+        if (state.data?.optimized) state.data = await fetchUserState();
+        await openRankingForCurrentPool();
+      }
       return;
     }
     if (tab === "admin") {
-      state.adminData = await api("/api/admin");
       if (state.tab !== "admin") resetAdminSeason();
+      state.adminData = await fetchAdminData();
     }
-    if (tab === "boloes") state.loggedCatalog = await api("/api/public/boloes");
+    if (tab === "boloes") state.loggedCatalog = await fetchCatalog(state.catalogSeason, Boolean(state.data?.optimized));
     if (tab === "account") {
-      state.accountData = await api("/api/account");
+      state.accountData = await api(state.data?.optimized ? "/api/account?compact=1" : "/api/account");
     }
     if (tab === "wallet") {
       state.walletData = await api("/api/wallet");
@@ -3462,6 +3561,8 @@ async function selectTab(tab) {
       }
       state.historySeason = null;
     }
+    if (state.data?.optimized && tab === "history" && !await loadHistorySeason(state.user.role === "admin" ? "all" : state.historySeason || currentUserSeason())) return;
+    if (state.data?.optimized && tab === "picks" && state.tab !== "picks") state.data = await fetchUserState();
     state.tab = tab;
     if (tab === "picks") state.poolSection = "picks";
     renderApp();
@@ -3637,14 +3738,17 @@ function updateFeeCard() {
   status.textContent = paymentPaid ? "Pago" : "Pendente";
 }
 
-async function syncUserState() {
+async function syncUserState(force = false) {
   if (!state.user || state.user.role !== "player" || stateSyncInProgress) return;
   if (document.visibilityState === "hidden") return;
+  if (force !== true && Date.now() - (state.lastSyncAt || 0) < 5000) return;
+  state.lastSyncAt = Date.now();
   stateSyncInProgress = true;
   try {
     const requestedRoundId = state.selectedPoolRoundId;
     const userId = state.user.id;
-    const latest = await fetchUserState(requestedRoundId);
+    const brief = Boolean(state.data?.optimized && !["picks", "ranking"].includes(state.tab));
+    const latest = await fetchUserState(requestedRoundId, Boolean(state.data?.optimized), brief);
     if (state.selectedPoolRoundId !== requestedRoundId || state.user?.id !== userId) return;
     showMatchReminderNotifications(latest.notifications || [], latest.round.id);
     observeWalletActivity(latest.walletActivity || []);
@@ -3652,6 +3756,12 @@ async function syncUserState() {
         latest.walletReservedCents !== state.data?.walletReservedCents ||
         JSON.stringify(latest.walletActivity) !== JSON.stringify(state.data?.walletActivity)) {
       state.walletNeedsRefresh = true;
+    }
+    if (latest.optimized) {
+      latest.history = state.data.history;
+      latest.summary = state.data.summary;
+      latest.historySeasons = state.data.historySeasons;
+      latest.loadedHistorySeason = state.data.loadedHistorySeason;
     }
     if (JSON.stringify(latest) !== JSON.stringify(state.data)) {
       state.data = latest;
@@ -3673,6 +3783,11 @@ async function syncUserState() {
         state.pendingRender = true;
       }
     }
+    if (state.data?.optimized && ["history", "ranking"].includes(state.tab) && !state.compareOpen && state.playerProfileId == null && Date.now() - (state.historyLoadedAt || 0) >= 120_000) {
+      const chosen = state.tab === "history" ? state.historySeason : state.rankingSeason;
+      if (await loadHistorySeason(chosen || currentUserSeason(), true)) state.pendingRender = true;
+    }
+    state.syncErrorShown = false;
     const stillEditing = state.withdrawalSubmitting || (["account", "wallet"].includes(state.tab) &&
       app.contains(document.activeElement) && document.activeElement?.matches("input, select, textarea"));
     if (state.pendingRender && !state.loggedDetail && !stillEditing && !hasUnsubmittedPicks()) {
@@ -3684,6 +3799,8 @@ async function syncUserState() {
       stopStateSync();
       state.user = null;
       state.data = null;
+      state.profileHistory = null;
+      state.historyLoadedAt = 0;
       state.walletData = null;
       state.accountData = null;
       state.loggedDetail = false;
@@ -3701,15 +3818,26 @@ async function syncUserState() {
   }
 }
 
+function stateSyncInterval(now = Date.now()) {
+  if (!state.data?.optimized) return ["picks", "ranking", "wallet"].includes(state.tab) ? 8000 : 24000;
+  if (state.tab === "wallet") return 20_000;
+  if (!["picks", "ranking"].includes(state.tab) || state.loggedDetail || state.data.round.status !== "active") return 60_000;
+  // Keep the previous 8-second update rate around kickoff and during live games.
+  // Locally rendered countdowns still tick every second.
+  const nearOrLive = (state.data.round.matches || []).some(match => {
+    if (match.cancelled || (match.homeResult != null && match.awayResult != null)) return false;
+    const starts = Date.parse(match.startsAt);
+    return Number.isFinite(starts) && starts - now <= 120_000 && now - starts <= 4 * 3600_000;
+  });
+  return nearOrLive ? 8000 : 45_000;
+}
+
 function startStateSync() {
   stopStateSync();
   state.syncErrorShown = false;
-  let lastSync = 0;
+  state.lastSyncAt = Date.now();
   stateSyncTimer = window.setInterval(() => {
-    const now = Date.now();
-    const interval = ["picks", "ranking", "wallet"].includes(state.tab) ? 8000 : 24000;
-    if (now - lastSync < interval) return;
-    lastSync = now;
+    if (Date.now() - (state.lastSyncAt || 0) < stateSyncInterval()) return;
     void syncUserState();
   }, 8000);
 }
@@ -3721,9 +3849,12 @@ function stopStateSync() {
 
 async function refreshAdmin(successMessage, created = null) {
   try {
-    const [adminData, data, teams] = await Promise.all([
-      api("/api/admin"), fetchUserState(), api("/api/teams"),
-    ]);
+    const optimized = Boolean(state.data?.optimized);
+    const [adminData, data, teams] = await Promise.all(optimized
+      ? [fetchAdminData(state.adminSection, created?.season || state.adminSeason),
+         Promise.resolve(state.data),
+         state.adminSection === "registry" ? api("/api/teams") : Promise.resolve({teams: state.teams})]
+      : [api("/api/admin"), fetchUserState(), api("/api/teams")]);
     state.adminData = adminData;
     state.data = data;
     state.teams = teams.teams;
@@ -3747,8 +3878,19 @@ async function refreshAdmin(successMessage, created = null) {
 }
 
 function bindAdminEvents() {
-  app.querySelector("[data-admin-season]")?.addEventListener("change", event => {
-    if (!selectAdminSeason(event.currentTarget.value)) return;
+  app.querySelector("[data-admin-season]")?.addEventListener("change", async event => {
+    const season = event.currentTarget.value;
+    if (!adminSeasonView().seasons.includes(season)) return;
+    if (state.adminData?.optimized) {
+      const serial = ++adminLoadSerial;
+      const userId = state.user.id;
+      try {
+        const data = await fetchAdminData(state.adminSection, season);
+        if (serial !== adminLoadSerial || state.user?.id !== userId || state.tab !== "admin") return;
+        state.adminData = data;
+      } catch (error) { toast(error.message, true); renderApp(); return; }
+    }
+    if (!selectAdminSeason(season)) return;
     renderApp();
     app.querySelector("[data-admin-season]")?.focus({ preventScroll: true });
   });
@@ -3943,7 +4085,7 @@ function bindAdminEvents() {
           logoDataUrl: await readPoolLogo(event.currentTarget.querySelector("input[name=logo]")?.files?.[0]),
         }),
       });
-      await refreshAdmin("Campeonato criado.", { competitionId: result.id });
+      await refreshAdmin("Campeonato criado.", { competitionId: result.id, season: extractCatalogYear(values.season) || currentUserSeason() });
     } catch (error) {
       toast(error.message, true);
     }
@@ -4071,7 +4213,7 @@ function bindAdminEvents() {
           logoDataUrl: await readPoolLogo(event.currentTarget.querySelector("input[name=logo]")?.files?.[0]),
         }),
       });
-      await refreshAdmin("Nova rodada criada.", { roundId: result.id });
+      await refreshAdmin("Nova rodada criada.", { roundId: result.id, season: values.competitionId ? adminSeasonView().selected : extractCatalogYear(values.dateRange) || extractCatalogYear(values.name) || currentUserSeason() });
     } catch (error) {
       toast(error.message, true);
     }
@@ -4252,6 +4394,10 @@ async function logout() {
     state.catalogSeason = null;
     state.rankingSeason = null;
     state.historySeason = null;
+    state.profileHistory = null;
+    state.historyLoadedAt = 0;
+    historyLoadSerial++;
+    catalogLoadSerial++;
     state.publicFilter = "active";
     state.adminData = null;
     resetAdminSeason();
@@ -4281,14 +4427,13 @@ async function logout() {
 
 async function start() {
   try {
-    const [teams] = await Promise.all([api("/api/teams")]);
-    state.teams = teams.teams;
-    state.data = await fetchUserState();
+    state.data = await fetchUserState(null, true);
+    state.teams = state.data.teams || [];
     state.user = state.data.user;
     shownWalletActivityIds.clear();
     observeWalletActivity(state.data.walletActivity || [], true);
     if (state.user.role === "admin") {
-      state.adminData = await api("/api/admin");
+      state.adminData = await fetchAdminData();
       state.tab = "admin";
     } else {
       await openInitialPlayerCatalog();
@@ -4296,10 +4441,13 @@ async function start() {
     renderApp();
   } catch (error) {
     try {
-      const catalog = await api("/api/public/boloes");
+      const [catalog, teams] = await Promise.all([fetchCatalog(null), api("/api/teams")]);
       state.publicCatalog = catalog;
+      state.teams = teams.teams || [];
       state.user = null;
       state.data = null;
+      state.profileHistory = null;
+      state.historyLoadedAt = 0;
       renderPublicHome();
     } catch (catalogError) {
       if (error.message !== "Entre na sua conta para continuar.") toast(catalogError.message, true);

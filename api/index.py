@@ -31,6 +31,12 @@ class handler(FutScoresHandler):
     def parse_request(self) -> bool:
         global _initialized
 
+        if not super().parse_request():
+            return False
+        self.path = restore_original_path(self.path)
+        # HTML/CSS/JS e páginas institucionais não dependem do Neon.
+        if not urlsplit(self.path).path.startswith("/api/"):
+            return True
         if not _initialized:
             with _init_lock:
                 if not _initialized:
@@ -38,10 +44,7 @@ class handler(FutScoresHandler):
                         init_database()
                     except Exception:
                         traceback.print_exc()
-                        raise
+                        self._send(503, {"error": "Banco de dados temporariamente indisponível. Tente novamente mais tarde."})
+                        return False
                     _initialized = True
-
-        if not super().parse_request():
-            return False
-        self.path = restore_original_path(self.path)
         return True

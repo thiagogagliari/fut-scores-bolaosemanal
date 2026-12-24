@@ -1405,6 +1405,92 @@ def weekly_catalog_season(date_range: object, name: object, first_kickoff: objec
             or catalog_text_year(name))
 
 
+ROUND_FIELDS = "id,name,date_range,status,prize_cents,scoring_version,competition_id,competition_round_number,admin_fee_percent,payout_percentages"
+COMPETITION_FIELDS = "id,name,season,round_count,status,prize_pool_cents,entry_fee_cents,payout_percentages"
+
+def pool_logo_projection(kind: str, alias: str = "") -> str:
+    # URL instead of copying several hundred KB of base64 to every JSON response.
+    prefix = alias + "." if alias else ""
+    return (f"CASE WHEN {prefix}logo_data_url IS NOT NULL AND {prefix}logo_data_url <> '' "
+            f"THEN '/api/pool-logo/{kind}/' || CAST({prefix}id AS TEXT) ELSE NULL END AS logo_data_url")
+
+
+def pool_season_index(db: Any) -> tuple[dict, dict, list[str]]:
+    current = str(current_catalog_season())
+    competitions = {}
+    weekly = {}
+    for row in db.execute("SELECT id, season, status FROM competitions"):
+        year = catalog_text_year(row["season"])
+        competitions[row["id"]] = str(year) if year else current if row["status"] == "active" else "unknown"
+    for row in db.execute("""
+        SELECT r.id, r.name, r.date_range, r.status, MIN(julianday(m.starts_at)) AS first_kickoff
+        FROM rounds r LEFT JOIN matches m ON m.round_id = r.id
+        WHERE r.competition_id IS NULL GROUP BY r.id, r.name, r.date_range, r.status
+    """):
+        year = weekly_catalog_season(row["date_range"], row["name"], row["first_kickoff"])
+        weekly[row["id"]] = str(year) if year else current if row["status"] == "active" else "unknown"
+    seasons = sorted({current, "2026", *competitions.values(), *weekly.values()},
+                     key=lambda year: (year == "unknown", -int(year) if year != "unknown" else 0))
+    return competitions, weekly, seasons
+
+
+def season_ids(mapping: dict, season: str) -> list[int]:
+    return [key for key, value in mapping.items() if value == season]
+
+
+def in_sql(column: str, ids: list[int]) -> tuple[str, tuple]:
+    return (f"{column} IN ({','.join('?' for _ in ids)})", tuple(ids)) if ids else ("1=0", ())
+
+
+def scoped_round_where(competitions: dict, weekly: dict, season: str, alias: str = "") -> tuple[str, tuple]:
+    prefix = alias + "." if alias else ""
+    c, cp = in_sql(prefix + "competition_id", season_ids(competitions, season))
+    w, wp = in_sql(prefix + "id", season_ids(weekly, season))
+    return f"(({c}) OR ({prefix}competition_id IS NULL AND ({w})))", cp + wp
+
+
+def requested_season(query: dict) -> str | None:
+    season = query.get("season", [None])[0]
+    if season in (None, "all", "unknown") or (isinstance(season, str) and re.fullmatch(r"(?:19|20|21)\d{2}", season)):
+        return season
+    raise ValueError("Temporada inválida.")
+
+
+# Only anonymous, public data. No session, balances, entries or private picks.
+from threading import Lock
+_PUBLIC_CACHE_LOCK = Lock()
+_PUBLIC_CACHE: dict = {}
+_PUBLIC_CACHE_GENERATION = 0
+
+def cached_public_get(key: tuple):
+    with _PUBLIC_CACHE_LOCK:
+        item = _PUBLIC_CACHE.get(key)
+        if item and item[0] > time.monotonic():
+            return item[1], _PUBLIC_CACHE_GENERATION
+        return None, _PUBLIC_CACHE_GENERATION
+
+
+def cached_public_put(key: tuple, payload: object, generation: int, ttl: int) -> None:
+    with _PUBLIC_CACHE_LOCK:
+        if generation != _PUBLIC_CACHE_GENERATION:
+            return
+        # Bound memory, especially with logo images.
+        if len(_PUBLIC_CACHE) >= 48:
+            _PUBLIC_CACHE.pop(next(iter(_PUBLIC_CACHE)))
+        _PUBLIC_CACHE[key] = (time.monotonic() + ttl, payload)
+
+
+def invalidate_public_cache() -> None:
+    global _PUBLIC_CACHE_GENERATION
+    with _PUBLIC_CACHE_LOCK:
+        _PUBLIC_CACHE_GENERATION += 1
+        _PUBLIC_CACHE.clear()
+
+
+def public_cache_key(path: str, *parts) -> tuple:
+    return (DATABASE_URL, str(DB_PATH), path, *parts)
+
+
 LIVE_SCORE_CACHE: dict[str, tuple[float, dict[str, object]]] = {}
 LIVE_SCORE_CACHE_TTL = 45
 
@@ -1742,6 +1828,22 @@ def calculate_round_score_details(
     scoring_version: int | None = None,
     deadline: str | None = None,
 ) -> dict[int, dict[int, dict[str, object]]]:
+    # Fetch only resolved predictions. Reuse their official results rather than
+    # requesting the same result rows again. Empty or future rounds need no
+    # eligibility/booster lookup; they cannot award points.
+    resolved_picks = db.execute(
+        """
+        SELECT p.user_id, p.match_id, p.home_score, p.away_score,
+               m.home_result, m.away_result, m.starts_at
+        FROM picks p JOIN matches m ON m.id = p.match_id
+        WHERE m.round_id = ? AND m.cancelled = FALSE
+          AND m.home_result IS NOT NULL AND m.away_result IS NOT NULL
+        """,
+        (round_id,),
+    ).fetchall()
+    resolved_picks = [row for row in resolved_picks if match_has_started(row["starts_at"])]
+    if not resolved_picks:
+        return {}
     if scoring_version is None:
         round_row = db.execute(
             "SELECT scoring_version FROM rounds WHERE id = ?", (round_id,)
@@ -1756,33 +1858,14 @@ def calculate_round_score_details(
         db, round_id, scoring_version, eligible_user_ids
     )
     picks_by_match: dict[int, dict[int, tuple[int, int]]] = {}
-    for row in db.execute(
-        """
-        SELECT p.user_id, p.match_id, p.home_score, p.away_score,
-               m.home_result, m.away_result, m.starts_at
-        FROM picks p JOIN matches m ON m.id = p.match_id
-        WHERE m.round_id = ? AND m.cancelled = FALSE
-          AND m.home_result IS NOT NULL AND m.away_result IS NOT NULL
-        """,
-        (round_id,),
-    ):
-        if row["user_id"] in eligible_user_ids and match_has_started(row["starts_at"]):
+    match_results = {}
+    for row in resolved_picks:
+        if row["user_id"] in eligible_user_ids:
             picks_by_match.setdefault(row["match_id"], {})[row["user_id"]] = (
-                row["home_score"],
-                row["away_score"],
+                row["home_score"], row["away_score"],
             )
+            match_results[row["match_id"]] = (row["home_result"], row["away_result"])
 
-    match_results = {
-        row["id"]: (row["home_result"], row["away_result"])
-        for row in db.execute(
-            """
-            SELECT id, home_result, away_result FROM matches
-            WHERE round_id = ? AND cancelled = FALSE
-              AND home_result IS NOT NULL AND away_result IS NOT NULL
-            """,
-            (round_id,),
-        )
-    }
     score_details: dict[int, dict[int, dict[str, object]]] = {}
     for match_id, match_picks in picks_by_match.items():
         result = match_results[match_id]
@@ -2060,14 +2143,19 @@ def make_competition_standings(
     totals: dict[int, dict[str, object]] = {}
     rounds = db.execute(
         """
-        SELECT id, scoring_version FROM rounds
-        WHERE competition_id = ? ORDER BY competition_round_number, id
+        SELECT r.id, r.scoring_version, EXISTS (
+            SELECT 1 FROM picks p JOIN matches m ON m.id=p.match_id
+            WHERE m.round_id=r.id AND m.cancelled=FALSE
+        ) AS has_picks
+        FROM rounds r WHERE r.competition_id = ? ORDER BY r.competition_round_number, r.id
         """,
         (competition["id"],),
     ).fetchall()
     for round_row in rounds:
         if user_round_points is not None:
             user_round_points[round_row["id"]] = 0
+        if not round_row["has_picks"]:
+            continue
         details = calculate_round_score_details(
             db, round_row["id"], round_row["scoring_version"]
         )
@@ -2155,7 +2243,7 @@ def make_finished_round_summary(
         return None
     competition = (
         db.execute(
-            "SELECT * FROM competitions WHERE id = ?",
+            f"SELECT {COMPETITION_FIELDS} FROM competitions WHERE id = ?",
             (round_row["competition_id"],),
         ).fetchone()
         if round_row["competition_id"] is not None
@@ -2573,7 +2661,7 @@ def preferred_active_round(
     available_ids = {row["id"] for row in available_rounds}
     if requested_round_id is not None and requested_round_id in available_ids:
         selected = db.execute(
-            "SELECT * FROM rounds WHERE id = ?",
+            f"SELECT {ROUND_FIELDS} FROM rounds WHERE id = ?",
             (requested_round_id,),
         ).fetchone()
         if selected:
@@ -2606,11 +2694,11 @@ def preferred_active_round(
     if selected_option is None:
         return None
     return db.execute(
-        "SELECT * FROM rounds WHERE id = ?", (selected_option["id"],)
+        f"SELECT {ROUND_FIELDS} FROM rounds WHERE id = ?", (selected_option["id"],)
     ).fetchone()
 
 
-def make_account_overview(db: Any, user_id: int) -> dict[str, object]:
+def make_account_overview(db: Any, user_id: int, compact: bool = False) -> dict[str, object]:
     """Private, read-only account dashboard; reuse official standings and payouts."""
     pools = []
     payouts = {
@@ -2621,8 +2709,10 @@ def make_account_overview(db: Any, user_id: int) -> dict[str, object]:
         )
     }
     weekly = db.execute(
-        """
-        SELECT r.*, p.paid AS user_paid, p.paid_at AS user_paid_at
+        f"""
+        SELECT {','.join('r.' + field for field in ROUND_FIELDS.split(','))},
+               {pool_logo_projection("weekly", "r") if compact else "r.logo_data_url"},
+               p.paid AS user_paid, p.paid_at AS user_paid_at
         FROM rounds r
         LEFT JOIN payments p ON p.round_id = r.id AND p.user_id = ?
         WHERE r.competition_id IS NULL AND (
@@ -2662,8 +2752,10 @@ def make_account_overview(db: Any, user_id: int) -> dict[str, object]:
             "payoutCents": payouts.get(row["id"], 0),
         })
     competitions = db.execute(
-        """
-        SELECT c.*, cp.paid AS user_paid, cp.paid_at AS user_paid_at
+        f"""
+        SELECT {','.join('c.' + field for field in COMPETITION_FIELDS.split(','))},
+               {pool_logo_projection("competition", "c") if compact else "c.logo_data_url"},
+               cp.paid AS user_paid, cp.paid_at AS user_paid_at
         FROM competitions c JOIN competition_participants cp
           ON cp.competition_id = c.id
         WHERE cp.user_id = ?
@@ -2832,9 +2924,422 @@ def make_player_notice_summary(
     return {"rounds": notices, "pendingDepositCount": int(pending_deposits), "agenda": agenda}
 
 
+def build_history_state(db: Any, user_id: int, season: str | None = None) -> dict[str, object]:
+    competition_years, weekly_years, seasons = pool_season_index(db)
+    where, params = ("1=1", ()) if season in (None, "all") else scoped_round_where(competition_years, weekly_years, season)
+    history_rows = db.execute(
+        f"SELECT {ROUND_FIELDS} FROM rounds WHERE status = 'finished' AND {where} ORDER BY id DESC", params
+    ).fetchall()
+    history = []
+    for old_round in history_rows:
+        old_competition = (
+            db.execute(
+                f"SELECT {COMPETITION_FIELDS} FROM competitions WHERE id = ?",
+                (old_round["competition_id"],),
+            ).fetchone()
+            if old_round["competition_id"] is not None
+            else None
+        )
+        if old_competition and user_id not in eligible_competition_user_ids(
+            db, old_competition["id"]
+        ):
+            continue
+        old_score_details = calculate_round_score_details(
+            db, old_round["id"], old_round["scoring_version"]
+        )
+        old_final_match_id, _ = round_boost_assignments(
+            db, old_round["id"], old_round["scoring_version"]
+        )
+        old_standings = make_round_standings_with_movement(
+            db, old_round["id"], old_score_details
+        )
+        user_standing = next(
+            (entry for entry in old_standings if entry["id"] == user_id),
+            None,
+        )
+        history_deadline = (
+            competition_entry_deadline(db, old_competition["id"])
+            if old_competition
+            else round_payment_deadline(db, old_round["id"])
+        )
+        history_paid_count = round_eligible_payment_count(
+            db,
+            old_round["id"],
+            history_deadline,
+        )
+        history_gross_pool = history_paid_count * old_round["prize_cents"]
+        history_net_pool = (
+            history_gross_pool
+            * (100 - old_round["admin_fee_percent"])
+            // 100
+        )
+        if old_round["competition_id"] is None:
+            try:
+                old_percentages = validate_payout_percentages(
+                    json.loads(old_round["payout_percentages"])
+                )
+            except (json.JSONDecodeError, TypeError):
+                old_percentages = None
+            allocate_position_payouts(
+                old_standings,
+                history_net_pool,
+                old_percentages or [100],
+            )
+        round_payment = db.execute(
+            (
+                "SELECT paid, paid_at FROM competition_participants "
+                "WHERE competition_id = ? AND user_id = ?"
+                if old_competition
+                else "SELECT paid, paid_at FROM payments WHERE round_id = ? AND user_id = ?"
+            ),
+            (
+                old_competition["id"] if old_competition else old_round["id"],
+                user_id,
+            ),
+        ).fetchone()
+        eligible = bool(
+            round_payment
+            and payment_is_eligible(
+                bool(round_payment["paid"]),
+                round_payment["paid_at"],
+                history_deadline,
+            )
+        )
+        old_matches = db.execute(
+            """
+            SELECT m.*, t.name AS tournament_name
+            FROM matches m LEFT JOIN tournaments t ON t.id = m.tournament_id
+            WHERE m.round_id = ? AND (
+                m.cancelled = TRUE OR (
+                    m.home_result IS NOT NULL AND m.away_result IS NOT NULL
+                    AND m.cancelled = FALSE
+                )
+            )
+            ORDER BY m.starts_at, m.id
+            """,
+            (old_round["id"],),
+        ).fetchall()
+        old_picks_by_match: dict[int, list[dict[str, object]]] = {}
+        history_picks_query = (
+            """
+            SELECT p.match_id, p.user_id, u.name, p.home_score, p.away_score,
+                   m.home_result, m.away_result, m.cancelled, m.starts_at
+            FROM picks p
+            JOIN matches m ON m.id = p.match_id
+            JOIN users u ON u.id = p.user_id
+            JOIN competition_participants cp
+              ON cp.user_id = p.user_id AND cp.competition_id = ?
+            WHERE m.round_id = ? AND cp.paid = 1
+              AND u.role = 'player' AND u.is_blocked = 0
+              AND (
+                m.cancelled = TRUE OR (
+                    m.home_result IS NOT NULL AND m.away_result IS NOT NULL
+                )
+              )
+              AND (
+                cp.paid_at IS NULL OR CAST(? AS TEXT) IS NULL
+                OR julianday(cp.paid_at) < julianday(?)
+              )
+            ORDER BY u.name COLLATE NOCASE, u.id
+            """
+            if old_competition
+            else
+            """
+            SELECT p.match_id, p.user_id, u.name, p.home_score, p.away_score,
+                   m.home_result, m.away_result, m.cancelled, m.starts_at
+            FROM picks p
+            JOIN matches m ON m.id = p.match_id
+            JOIN users u ON u.id = p.user_id
+            JOIN payments pay ON pay.user_id = p.user_id
+                             AND pay.round_id = m.round_id
+            WHERE m.round_id = ? AND pay.paid = 1
+              AND u.role = 'player' AND u.is_blocked = 0
+              AND (
+                m.cancelled = TRUE OR (
+                    m.home_result IS NOT NULL AND m.away_result IS NOT NULL
+                )
+              )
+              AND (
+                pay.paid_at IS NULL OR CAST(? AS TEXT) IS NULL
+                OR julianday(pay.paid_at) < julianday(?)
+              )
+            ORDER BY u.name COLLATE NOCASE, u.id
+              """
+        )
+        history_pick_params = (
+              (
+                  old_competition["id"],
+                  old_round["id"],
+                  history_deadline,
+                  history_deadline,
+              )
+              if old_competition
+              else (old_round["id"], history_deadline, history_deadline)
+        )
+        for pick in db.execute(history_picks_query, history_pick_params):
+            if not match_has_started(pick["starts_at"]) and pick["user_id"] != user_id:
+                continue
+            prediction = (pick["home_score"], pick["away_score"])
+            result = (pick["home_result"], pick["away_result"])
+            scored = old_score_details.get(pick["match_id"], {}).get(
+                pick["user_id"]
+            )
+            old_picks_by_match.setdefault(pick["match_id"], []).append(
+                {
+                    "userId": pick["user_id"],
+                    "name": pick["name"],
+                    "pick": list(prediction),
+                    "points": scored["points"] if scored else 0,
+                    "boosted": bool(scored and scored["boosted"]),
+                    "breakdown": scored["breakdown"] if scored else [],
+                    "exact": bool(
+                        not pick["cancelled"] and prediction == result
+                    ),
+                }
+            )
+        history.append(
+            {
+                "id": old_round["id"],
+                "name": old_round["name"],
+                "dateRange": old_round["date_range"],
+                "status": old_round["status"],
+                "scoringVersion": old_round["scoring_version"],
+                "competitionId": old_round["competition_id"],
+                "competitionName": old_competition["name"] if old_competition else None,
+                "competitionSeason": old_competition["season"] if old_competition else None,
+                "seasonYear": catalog_text_year(old_competition["season"]) if old_competition else (int(weekly_years[old_round["id"]]) if weekly_years.get(old_round["id"], "unknown") != "unknown" else None),
+                "competitionRoundNumber": old_round["competition_round_number"],
+                "finalMatchId": old_final_match_id,
+                "prizePoolCents": (
+                    history_net_pool
+                    if old_round["competition_id"] is None
+                    else 0
+                ),
+                "points": user_standing["points"] if user_standing else 0,
+                "exact": user_standing["exact"] if user_standing else 0,
+                "eligible": eligible,
+                "rank": user_standing["rank"] if user_standing else None,
+                "standings": old_standings,
+                "paidOutCents": db.execute(
+                    "SELECT CAST(COALESCE(SUM(amount_cents), 0) AS BIGINT) "
+                    "FROM prize_payouts WHERE round_id = ?",
+                    (old_round["id"],),
+                ).fetchone()[0],
+                "payouts": [
+                    {
+                        "userId": payout["user_id"],
+                        "name": payout["name"],
+                        "amountCents": payout["amount_cents"],
+                    }
+                    for payout in db.execute(
+                        """
+                        SELECT p.user_id, u.name, p.amount_cents
+                        FROM prize_payouts p JOIN users u ON u.id = p.user_id
+                        WHERE p.round_id = ?
+                        ORDER BY u.name COLLATE NOCASE, u.id
+                        """,
+                        (old_round["id"],),
+                    )
+                ],
+                "matches": [
+                    {
+                        "id": match["id"],
+                        "startsAt": match["starts_at"],
+                        "home": match["home_team"],
+                        "away": match["away_team"],
+                        "tournament": match["tournament_name"],
+                        "homeResult": match["home_result"],
+                        "awayResult": match["away_result"],
+                        "isFinal": bool(match["is_final"]),
+                        "cancelled": bool(match["cancelled"]),
+                        "pick": next(
+                            (
+                                item["pick"]
+                                for item in old_picks_by_match.get(match["id"], [])
+                                if item["userId"] == user_id
+                            ),
+                            None,
+                        ),
+                        "pickPoints": next(
+                            (
+                                item["points"]
+                                for item in old_picks_by_match.get(match["id"], [])
+                                if item["userId"] == user_id
+                            ),
+                            None,
+                        ),
+                        "pickBoosted": next(
+                            (
+                                item["boosted"]
+                                for item in old_picks_by_match.get(match["id"], [])
+                                if item["userId"] == user_id
+                            ),
+                            False,
+                        ),
+                        "pickBreakdown": next(
+                            (
+                                item["breakdown"]
+                                for item in old_picks_by_match.get(match["id"], [])
+                                if item["userId"] == user_id
+                            ),
+                            [],
+                        ),
+                        "otherPicks": [
+                            item
+                            for item in old_picks_by_match.get(match["id"], [])
+                            if item["userId"] != user_id
+                        ],
+                    }
+                    for match in old_matches
+                ],
+            }
+        )
+
+
+    return {
+        "history": history,
+        "historySeasons": seasons,
+        "summary": {
+            "rounds": len(history),
+            "wins": sum(item["rank"] == 1 for item in history),
+            "points": sum(item["points"] for item in history),
+            "rank": min((item["rank"] for item in history if item["rank"] is not None), default=None),
+            "totalPayoutCents": db.execute(
+                "SELECT CAST(COALESCE(SUM(amount_cents), 0) AS BIGINT) FROM prize_payouts"
+            ).fetchone()[0] if season in (None, "all") else sum(item["paidOutCents"] for item in history),
+        }
+    }
+
+
+def build_round_notifications(active_round, round_matches, payment_deadline, user_eligible,
+                              scoring_version, boost_match_id, now):
+    notifications = []
+    reminder_cutoff = now + timedelta(hours=24)
+    if active_round and active_round["status"] == "active":
+        valid_matches = [
+            match for match in round_matches if not match["cancelled"]
+        ]
+        open_matches = [
+            match for match in valid_matches if not match["started"]
+        ]
+        missing_open_picks = [
+            match for match in open_matches if not match["pick"]
+        ]
+        missing_started_picks = [
+            match
+            for match in valid_matches
+            if match["started"] and not match["pick"]
+        ]
+        picks_locked = bool(
+            payment_deadline is not None
+            and match_has_started(payment_deadline, now)
+            and not user_eligible
+        )
+        if missing_open_picks:
+            count = len(missing_open_picks)
+            notifications.append(
+                {
+                    "type": "round_action",
+                    "id": "pending-picks",
+                    "title": "Palpites pendentes",
+                    "message": (
+                        (
+                            f"Você está sem palpite em {count} "
+                            f"{'partida que ainda não começou' if count == 1 else 'partidas que ainda não começaram'}, "
+                            "mas o prazo para participar já encerrou."
+                        )
+                        if picks_locked
+                        else (
+                            f"Faltam palpites em {count} "
+                            f"{'partida aberta' if count == 1 else 'partidas abertas'}. "
+                            "Envie antes do início de cada jogo."
+                        )
+                    ),
+                }
+            )
+        if missing_started_picks:
+            count = len(missing_started_picks)
+            notifications.append(
+                {
+                    "type": "round_action",
+                    "id": "missed-picks",
+                    "title": "Partidas sem palpite",
+                    "message": (
+                        f"Você ficou sem palpitar em {count} "
+                        f"{'partida que já começou' if count == 1 else 'partidas que já começaram'}; "
+                        "elas não pontuam para você."
+                    ),
+                }
+            )
+        if scoring_version >= 2 and not boost_match_id:
+            can_choose_boost = (
+                payment_deadline is None
+                or not match_has_started(payment_deadline, now)
+                or user_eligible
+            )
+            if can_choose_boost and open_matches:
+                notifications.append(
+                    {
+                        "type": "round_action",
+                        "id": "pending-boost",
+                        "title": "Bônus 2× pendente",
+                        "message": (
+                            "Você ainda não escolheu uma partida para o bônus 2×. "
+                            "A escolha fica bloqueada quando o jogo escolhido começar."
+                        ),
+                    }
+                )
+            elif valid_matches:
+                notifications.append(
+                    {
+                        "type": "round_action",
+                        "id": "missed-boost",
+                        "title": "Bônus 2× não escolhido",
+                        "message": (
+                            "O bônus 2× não foi escolhido antes do encerramento do prazo "
+                            "e não pode mais ser ativado."
+                            if not can_choose_boost
+                            else "O bônus 2× não foi escolhido e não pode mais ser ativado nesta rodada."
+                        ),
+                    }
+                )
+    for match in round_matches:
+        if (
+            not active_round
+            or active_round["status"] != "active"
+            or (
+                payment_deadline is not None
+                and match_has_started(payment_deadline)
+                and not user_eligible
+            )
+            or match["started"]
+            or match["cancelled"]
+            or match["pick"]
+        ):
+            continue
+        kickoff = datetime.fromisoformat(match["startsAt"])
+        if kickoff.tzinfo is None:
+            kickoff = kickoff.replace(tzinfo=timezone.utc)
+        kickoff = kickoff.astimezone(timezone.utc)
+        if now <= kickoff <= reminder_cutoff:
+            notifications.append(
+                {
+                    "type": "reminder",
+                    "title": "Palpite pendente",
+                    "message": (
+                        f"{match['home']} × {match['away']} "
+                        f"começa às {kickoff.astimezone(BRAZIL_TIMEZONE).strftime('%H:%M')}"
+                    ),
+                    "matchId": match["id"],
+                }
+            )
+    return notifications[:10]
+
+
 def make_state(
     user_id: int,
     requested_round_id: int | None = None,
+    *, include_history: bool = True, brief: bool = False,
 ) -> dict[str, object]:
     with connect_db() as db:
         user = db.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
@@ -2868,7 +3373,7 @@ def make_state(
         available_competitions = []
         if user["role"] == "player":
             for item in db.execute(
-                "SELECT * FROM competitions WHERE status = 'active' ORDER BY id DESC"
+                f"SELECT {COMPETITION_FIELDS} FROM competitions WHERE status = 'active' ORDER BY id DESC"
             ):
                 participant = db.execute(
                     """
@@ -2901,6 +3406,58 @@ def make_state(
                         "entryOpen": entry_open,
                     }
                 )
+        if brief:
+            now = datetime.now(timezone.utc)
+            own_picks = {
+                row["match_id"]: [row["home_score"], row["away_score"]]
+                for row in db.execute("""
+                    SELECT p.match_id,p.home_score,p.away_score FROM picks p
+                    JOIN matches m ON m.id=p.match_id JOIN rounds r ON r.id=m.round_id
+                    WHERE p.user_id=? AND r.status='active'
+                """, (user_id,))
+            }
+            selected = preferred_active_round(db, requested_round_id, available_round_rows)
+            brief_notifications = []
+            if selected and selected["status"] == "active":
+                rid, cid = selected["id"], selected["competition_id"]
+                deadline = competition_entry_deadline(db, cid) if cid is not None else round_payment_deadline(db, rid)
+                payment = db.execute(
+                    "SELECT paid,paid_at FROM competition_participants WHERE competition_id=? AND user_id=?"
+                    if cid is not None else "SELECT paid,paid_at FROM payments WHERE round_id=? AND user_id=?",
+                    (cid if cid is not None else rid, user_id)
+                ).fetchone()
+                eligible = bool(payment and payment_is_eligible(bool(payment["paid"]), payment["paid_at"], deadline))
+                _, boosts = round_boost_assignments(db, rid, selected["scoring_version"])
+                brief_matches = [{
+                    "id": m["id"], "startsAt": m["starts_at"], "home": m["home_team"],
+                    "away": m["away_team"], "cancelled": bool(m["cancelled"]),
+                    "started": match_has_started(m["starts_at"], now), "pick": own_picks.get(m["id"]),
+                } for m in db.execute(
+                    "SELECT id,starts_at,home_team,away_team,cancelled FROM matches WHERE round_id=? ORDER BY starts_at,id", (rid,)
+                )]
+                brief_notifications = build_round_notifications(
+                    selected, brief_matches, deadline, eligible, selected["scoring_version"], boosts.get(user_id), now
+                )
+            return {
+                "optimized": True, "brief": True,
+                "notifications": brief_notifications,
+                "user": {**public_user(user), "phone": user["phone"], "pixKey": user["pix_key"]},
+                "teams": teams, "currentSeason": current_catalog_season(),
+                "availableRounds": [{
+                    "id": row["id"], "name": row["name"], "dateRange": row["date_range"],
+                    "status": row["status"], "competitionId": row["competition_id"],
+                    "competitionName": row["competition_name"], "competitionSeason": row["competition_season"],
+                    "seasonYear": state_round_season(row, row["competition_season"]),
+                    "competitionRoundNumber": row["competition_round_number"],
+                    "preferredInCompetition": preferred_rounds.get(row["competition_id"]) == row["id"],
+                } for row in available_round_rows],
+                "availableCompetitions": available_competitions,
+                "walletBalanceCents": user_wallet_balance_cents,
+                "walletReservedCents": wallet_reserved_cents(db, user_id),
+                "walletActivity": wallet_activity(db, user_id),
+                "noticeSummary": make_player_notice_summary(db, user_id, available_round_rows, own_picks, now)
+                    if user["role"] == "player" else {"rounds": [], "pendingDepositCount": 0},
+            }
         active_round = preferred_active_round(
             db, requested_round_id, available_round_rows
         )
@@ -2911,7 +3468,7 @@ def make_state(
         )
         competition = (
             db.execute(
-                "SELECT * FROM competitions WHERE id = ?",
+                f"SELECT {COMPETITION_FIELDS}, " + ("logo_data_url" if include_history else pool_logo_projection("competition")) + " FROM competitions WHERE id = ?",
                 (active_round["competition_id"],),
             ).fetchone()
             if active_round and active_round["competition_id"] is not None
@@ -3019,9 +3576,11 @@ def make_state(
         )
         picks = db.execute(
             """
-            SELECT match_id, home_score, away_score FROM picks WHERE user_id = ?
+            SELECT p.match_id, p.home_score, p.away_score FROM picks p
+            JOIN matches m ON m.id=p.match_id JOIN rounds r ON r.id=m.round_id
+            WHERE p.user_id = ? AND (r.status='active' OR r.id=?)
             """,
-            (user_id,),
+            (user_id, active_round["id"] if active_round else None),
         ).fetchall()
         picks_by_match = {
             row["match_id"]: [row["home_score"], row["away_score"]]
@@ -3099,275 +3658,9 @@ def make_state(
                 standings, net_prize_pool_cents, weekly_percentages
             )
 
-        history_rows = db.execute(
-            "SELECT * FROM rounds WHERE status = 'finished' ORDER BY id DESC"
-        ).fetchall()
-        history = []
-        for old_round in history_rows:
-            old_competition = (
-                db.execute(
-                    "SELECT * FROM competitions WHERE id = ?",
-                    (old_round["competition_id"],),
-                ).fetchone()
-                if old_round["competition_id"] is not None
-                else None
-            )
-            if old_competition and user_id not in eligible_competition_user_ids(
-                db, old_competition["id"]
-            ):
-                continue
-            old_score_details = calculate_round_score_details(
-                db, old_round["id"], old_round["scoring_version"]
-            )
-            old_final_match_id, _ = round_boost_assignments(
-                db, old_round["id"], old_round["scoring_version"]
-            )
-            old_standings = make_round_standings_with_movement(
-                db, old_round["id"], old_score_details
-            )
-            user_standing = next(
-                (entry for entry in old_standings if entry["id"] == user_id),
-                None,
-            )
-            history_deadline = (
-                competition_entry_deadline(db, old_competition["id"])
-                if old_competition
-                else round_payment_deadline(db, old_round["id"])
-            )
-            history_paid_count = round_eligible_payment_count(
-                db,
-                old_round["id"],
-                history_deadline,
-            )
-            history_gross_pool = history_paid_count * old_round["prize_cents"]
-            history_net_pool = (
-                history_gross_pool
-                * (100 - old_round["admin_fee_percent"])
-                // 100
-            )
-            if old_round["competition_id"] is None:
-                try:
-                    old_percentages = validate_payout_percentages(
-                        json.loads(old_round["payout_percentages"])
-                    )
-                except (json.JSONDecodeError, TypeError):
-                    old_percentages = None
-                allocate_position_payouts(
-                    old_standings,
-                    history_net_pool,
-                    old_percentages or [100],
-                )
-            round_payment = db.execute(
-                (
-                    "SELECT paid, paid_at FROM competition_participants "
-                    "WHERE competition_id = ? AND user_id = ?"
-                    if old_competition
-                    else "SELECT paid, paid_at FROM payments WHERE round_id = ? AND user_id = ?"
-                ),
-                (
-                    old_competition["id"] if old_competition else old_round["id"],
-                    user_id,
-                ),
-            ).fetchone()
-            eligible = bool(
-                round_payment
-                and payment_is_eligible(
-                    bool(round_payment["paid"]),
-                    round_payment["paid_at"],
-                    history_deadline,
-                )
-            )
-            old_matches = db.execute(
-                """
-                SELECT m.*, t.name AS tournament_name
-                FROM matches m LEFT JOIN tournaments t ON t.id = m.tournament_id
-                WHERE m.round_id = ? AND (
-                    m.cancelled = TRUE OR (
-                        m.home_result IS NOT NULL AND m.away_result IS NOT NULL
-                        AND m.cancelled = FALSE
-                    )
-                )
-                ORDER BY m.starts_at, m.id
-                """,
-                (old_round["id"],),
-            ).fetchall()
-            old_picks_by_match: dict[int, list[dict[str, object]]] = {}
-            history_picks_query = (
-                """
-                SELECT p.match_id, p.user_id, u.name, p.home_score, p.away_score,
-                       m.home_result, m.away_result, m.cancelled, m.starts_at
-                FROM picks p
-                JOIN matches m ON m.id = p.match_id
-                JOIN users u ON u.id = p.user_id
-                JOIN competition_participants cp
-                  ON cp.user_id = p.user_id AND cp.competition_id = ?
-                WHERE m.round_id = ? AND cp.paid = 1
-                  AND u.role = 'player' AND u.is_blocked = 0
-                  AND (
-                    m.cancelled = TRUE OR (
-                        m.home_result IS NOT NULL AND m.away_result IS NOT NULL
-                    )
-                  )
-                  AND (
-                    cp.paid_at IS NULL OR CAST(? AS TEXT) IS NULL
-                    OR julianday(cp.paid_at) < julianday(?)
-                  )
-                ORDER BY u.name COLLATE NOCASE, u.id
-                """
-                if old_competition
-                else
-                """
-                SELECT p.match_id, p.user_id, u.name, p.home_score, p.away_score,
-                       m.home_result, m.away_result, m.cancelled, m.starts_at
-                FROM picks p
-                JOIN matches m ON m.id = p.match_id
-                JOIN users u ON u.id = p.user_id
-                JOIN payments pay ON pay.user_id = p.user_id
-                                 AND pay.round_id = m.round_id
-                WHERE m.round_id = ? AND pay.paid = 1
-                  AND u.role = 'player' AND u.is_blocked = 0
-                  AND (
-                    m.cancelled = TRUE OR (
-                        m.home_result IS NOT NULL AND m.away_result IS NOT NULL
-                    )
-                  )
-                  AND (
-                    pay.paid_at IS NULL OR CAST(? AS TEXT) IS NULL
-                    OR julianday(pay.paid_at) < julianday(?)
-                  )
-                ORDER BY u.name COLLATE NOCASE, u.id
-                  """
-            )
-            history_pick_params = (
-                  (
-                      old_competition["id"],
-                      old_round["id"],
-                      history_deadline,
-                      history_deadline,
-                  )
-                  if old_competition
-                  else (old_round["id"], history_deadline, history_deadline)
-            )
-            for pick in db.execute(history_picks_query, history_pick_params):
-                if not match_has_started(pick["starts_at"]) and pick["user_id"] != user_id:
-                    continue
-                prediction = (pick["home_score"], pick["away_score"])
-                result = (pick["home_result"], pick["away_result"])
-                scored = old_score_details.get(pick["match_id"], {}).get(
-                    pick["user_id"]
-                )
-                old_picks_by_match.setdefault(pick["match_id"], []).append(
-                    {
-                        "userId": pick["user_id"],
-                        "name": pick["name"],
-                        "pick": list(prediction),
-                        "points": scored["points"] if scored else 0,
-                        "boosted": bool(scored and scored["boosted"]),
-                        "breakdown": scored["breakdown"] if scored else [],
-                        "exact": bool(
-                            not pick["cancelled"] and prediction == result
-                        ),
-                    }
-                )
-            history.append(
-                {
-                    "id": old_round["id"],
-                    "name": old_round["name"],
-                    "dateRange": old_round["date_range"],
-                    "status": old_round["status"],
-                    "scoringVersion": old_round["scoring_version"],
-                    "competitionId": old_round["competition_id"],
-                    "competitionName": old_competition["name"] if old_competition else None,
-                    "competitionSeason": old_competition["season"] if old_competition else None,
-                    "seasonYear": state_round_season(old_round, old_competition["season"] if old_competition else None),
-                    "competitionRoundNumber": old_round["competition_round_number"],
-                    "finalMatchId": old_final_match_id,
-                    "prizePoolCents": (
-                        history_net_pool
-                        if old_round["competition_id"] is None
-                        else 0
-                    ),
-                    "points": user_standing["points"] if user_standing else 0,
-                    "exact": user_standing["exact"] if user_standing else 0,
-                    "eligible": eligible,
-                    "rank": user_standing["rank"] if user_standing else None,
-                    "standings": old_standings,
-                    "paidOutCents": db.execute(
-                        "SELECT CAST(COALESCE(SUM(amount_cents), 0) AS BIGINT) "
-                        "FROM prize_payouts WHERE round_id = ?",
-                        (old_round["id"],),
-                    ).fetchone()[0],
-                    "payouts": [
-                        {
-                            "userId": payout["user_id"],
-                            "name": payout["name"],
-                            "amountCents": payout["amount_cents"],
-                        }
-                        for payout in db.execute(
-                            """
-                            SELECT p.user_id, u.name, p.amount_cents
-                            FROM prize_payouts p JOIN users u ON u.id = p.user_id
-                            WHERE p.round_id = ?
-                            ORDER BY u.name COLLATE NOCASE, u.id
-                            """,
-                            (old_round["id"],),
-                        )
-                    ],
-                    "matches": [
-                        {
-                            "id": match["id"],
-                            "startsAt": match["starts_at"],
-                            "home": match["home_team"],
-                            "away": match["away_team"],
-                            "tournament": match["tournament_name"],
-                            "homeResult": match["home_result"],
-                            "awayResult": match["away_result"],
-                            "isFinal": bool(match["is_final"]),
-                            "cancelled": bool(match["cancelled"]),
-                            "pick": next(
-                                (
-                                    item["pick"]
-                                    for item in old_picks_by_match.get(match["id"], [])
-                                    if item["userId"] == user_id
-                                ),
-                                None,
-                            ),
-                            "pickPoints": next(
-                                (
-                                    item["points"]
-                                    for item in old_picks_by_match.get(match["id"], [])
-                                    if item["userId"] == user_id
-                                ),
-                                None,
-                            ),
-                            "pickBoosted": next(
-                                (
-                                    item["boosted"]
-                                    for item in old_picks_by_match.get(match["id"], [])
-                                    if item["userId"] == user_id
-                                ),
-                                False,
-                            ),
-                            "pickBreakdown": next(
-                                (
-                                    item["breakdown"]
-                                    for item in old_picks_by_match.get(match["id"], [])
-                                    if item["userId"] == user_id
-                                ),
-                                [],
-                            ),
-                            "otherPicks": [
-                                item
-                                for item in old_picks_by_match.get(match["id"], [])
-                                if item["userId"] != user_id
-                            ],
-                        }
-                        for match in old_matches
-                    ],
-                }
-            )
-
-        total_points = sum(item["points"] for item in history)
+        history_data = build_history_state(db, user_id) if include_history else {
+            "history": [], "summary": {"rounds": 0, "wins": 0, "points": 0, "rank": None, "totalPayoutCents": 0}
+        }
         now = datetime.now(timezone.utc)
         round_matches = []
         for match in matches:
@@ -3553,126 +3846,10 @@ def make_state(
                 )
             ]
 
-        notifications = []
-        reminder_cutoff = now + timedelta(hours=24)
-        if active_round and active_round["status"] == "active":
-            valid_matches = [
-                match for match in round_matches if not match["cancelled"]
-            ]
-            open_matches = [
-                match for match in valid_matches if not match["started"]
-            ]
-            missing_open_picks = [
-                match for match in open_matches if not match["pick"]
-            ]
-            missing_started_picks = [
-                match
-                for match in valid_matches
-                if match["started"] and not match["pick"]
-            ]
-            picks_locked = bool(
-                payment_deadline is not None
-                and match_has_started(payment_deadline, now)
-                and not user_eligible
-            )
-            if missing_open_picks:
-                count = len(missing_open_picks)
-                notifications.append(
-                    {
-                        "type": "round_action",
-                        "id": "pending-picks",
-                        "title": "Palpites pendentes",
-                        "message": (
-                            (
-                                f"Você está sem palpite em {count} "
-                                f"{'partida que ainda não começou' if count == 1 else 'partidas que ainda não começaram'}, "
-                                "mas o prazo para participar já encerrou."
-                            )
-                            if picks_locked
-                            else (
-                                f"Faltam palpites em {count} "
-                                f"{'partida aberta' if count == 1 else 'partidas abertas'}. "
-                                "Envie antes do início de cada jogo."
-                            )
-                        ),
-                    }
-                )
-            if missing_started_picks:
-                count = len(missing_started_picks)
-                notifications.append(
-                    {
-                        "type": "round_action",
-                        "id": "missed-picks",
-                        "title": "Partidas sem palpite",
-                        "message": (
-                            f"Você ficou sem palpitar em {count} "
-                            f"{'partida que já começou' if count == 1 else 'partidas que já começaram'}; "
-                            "elas não pontuam para você."
-                        ),
-                    }
-                )
-            if scoring_version >= 2 and not boost_match_id:
-                can_choose_boost = (
-                    payment_deadline is None
-                    or not match_has_started(payment_deadline, now)
-                    or user_eligible
-                )
-                if can_choose_boost and open_matches:
-                    notifications.append(
-                        {
-                            "type": "round_action",
-                            "id": "pending-boost",
-                            "title": "Bônus 2× pendente",
-                            "message": (
-                                "Você ainda não escolheu uma partida para o bônus 2×. "
-                                "A escolha fica bloqueada quando o jogo escolhido começar."
-                            ),
-                        }
-                    )
-                elif valid_matches:
-                    notifications.append(
-                        {
-                            "type": "round_action",
-                            "id": "missed-boost",
-                            "title": "Bônus 2× não escolhido",
-                            "message": (
-                                "O bônus 2× não foi escolhido antes do encerramento do prazo "
-                                "e não pode mais ser ativado."
-                                if not can_choose_boost
-                                else "O bônus 2× não foi escolhido e não pode mais ser ativado nesta rodada."
-                            ),
-                        }
-                    )
-        for match in round_matches:
-            if (
-                not active_round
-                or active_round["status"] != "active"
-                or (
-                    payment_deadline is not None
-                    and match_has_started(payment_deadline)
-                    and not user_eligible
-                )
-                or match["started"]
-                or match["cancelled"]
-                or match["pick"]
-            ):
-                continue
-            kickoff = datetime.fromisoformat(match["startsAt"])
-            if kickoff.tzinfo is None:
-                kickoff = kickoff.replace(tzinfo=timezone.utc)
-            kickoff = kickoff.astimezone(timezone.utc)
-            if now <= kickoff <= reminder_cutoff:
-                notifications.append(
-                    {
-                        "type": "reminder",
-                        "title": "Palpite pendente",
-                        "message": (
-                            f"{match['home']} × {match['away']} "
-                            f"começa às {kickoff.astimezone(BRAZIL_TIMEZONE).strftime('%H:%M')}"
-                        ),
-                        "matchId": match["id"],
-                    }
-                )
+        notifications = build_round_notifications(
+            active_round, round_matches, payment_deadline, user_eligible,
+            scoring_version, boost_match_id, now
+        )
         return {
             "user": {
                 **public_user(user),
@@ -3813,26 +3990,32 @@ def make_state(
                 if competition
                 else None
             ),
-            "history": history,
-            "summary": {
-                "rounds": len(history),
-                "wins": sum(item["rank"] == 1 for item in history),
-                "points": total_points,
-                "rank": min(
-                    (item["rank"] for item in history if item["rank"] is not None),
-                    default=None,
-                ),
-                "totalPayoutCents": db.execute(
-                    "SELECT CAST(COALESCE(SUM(amount_cents), 0) AS BIGINT) "
-                    "FROM prize_payouts"
-                ).fetchone()[0],
-            },
+            **history_data,
+            **({"optimized": True} if not include_history else {}),
         }
 
 
-def make_admin_state() -> dict[str, object]:
+def make_admin_state(season: str | None = None, section: str | None = None) -> dict[str, object]:
     with connect_db() as db:
-        rounds = db.execute("SELECT * FROM rounds ORDER BY id DESC").fetchall()
+        compact = section is not None
+        round_details = section in (None, "rounds")
+        load_rounds = section in (None, "overview", "rounds", "prizes")
+        load_competitions = section in (None, "overview", "rounds", "competitions", "prizes")
+        load_wallet = section in (None, "overview", "wallet")
+        if compact:
+            competition_years, weekly_years, seasons = pool_season_index(db)
+            season = season or str(current_catalog_season())
+            where, params = scoped_round_where(competition_years, weekly_years, season)
+            comp_where, comp_params = in_sql("id", season_ids(competition_years, season))
+            round_columns = f"{ROUND_FIELDS}, {pool_logo_projection('weekly')}"
+            comp_columns = f"{COMPETITION_FIELDS}, {pool_logo_projection('competition')}"
+        else:
+            where, params, comp_where, comp_params = "1=1", (), "1=1", ()
+            round_columns = comp_columns = "*"
+            seasons = []
+        rounds = db.execute(f"SELECT {round_columns} FROM rounds WHERE {where} ORDER BY id DESC", params).fetchall() if load_rounds else []
+        competition_rows = db.execute(f"SELECT {comp_columns} FROM competitions WHERE {comp_where} ORDER BY id DESC", comp_params).fetchall() if load_competitions else []
+        competition_by_id = {row["id"]: row for row in competition_rows}
         # Mesma identificação de temporada usada pelo catálogo público e
         # pelo histórico. Não altera dados nem o estado dos bolões antigos.
         weekly_first_kickoffs = {
@@ -3843,13 +4026,13 @@ def make_admin_state() -> dict[str, object]:
                    WHERE r.competition_id IS NULL GROUP BY m.round_id"""
             )
         }
-        payment_settings = get_pix_payment_settings(db)
+        payment_settings = get_pix_payment_settings(db) if section in (None, "wallet") else {}
         tournaments = [
             {"id": row["id"], "name": row["name"]}
             for row in db.execute(
                 "SELECT id, name FROM tournaments ORDER BY name COLLATE NOCASE"
             )
-        ]
+        ] if section in (None, "rounds", "registry") else []
         members = db.execute(
             """
             SELECT u.id, u.name, u.email, u.team, u.is_blocked,
@@ -3864,10 +4047,7 @@ def make_admin_state() -> dict[str, object]:
         ).fetchone()
         for round_row in rounds:
             competition = (
-                db.execute(
-                    "SELECT * FROM competitions WHERE id = ?",
-                    (round_row["competition_id"],),
-                ).fetchone()
+                competition_by_id.get(round_row["competition_id"])
                 if round_row["competition_id"] is not None
                 else None
             )
@@ -3896,7 +4076,7 @@ def make_admin_state() -> dict[str, object]:
             )
             champion_codes = []
             for winner in (
-                finished_summary["winners"] if finished_summary else []
+                finished_summary["winners"] if finished_summary and round_details else []
             ):
                 contact = db.execute(
                     """
@@ -3931,53 +4111,39 @@ def make_admin_state() -> dict[str, object]:
                     if payment_is_eligible(True, row["paid_at"], deadline)
                 }
             round_participants = []
-            for member in members:
-                payment = db.execute(
-                    (
-                        """
-                        SELECT paid, paid_at FROM competition_participants
-                        WHERE competition_id = ? AND user_id = ?
-                        """
-                        if competition
-                        else """
-                        SELECT paid, paid_at FROM payments
-                        WHERE round_id = ? AND user_id = ?
-                        """
-                    ),
-                    (
-                        competition["id"] if competition else round_row["id"],
-                        member["id"],
-                    ),
-                ).fetchone()
-                if competition and payment is None:
-                    continue
-                eligible = bool(
-                    payment
-                    and payment_is_eligible(
-                        bool(payment["paid"]),
-                        payment["paid_at"],
-                        deadline,
+            if round_details:
+                payments_by_user = {
+                    row["user_id"]: row for row in db.execute(
+                        "SELECT user_id,paid,paid_at FROM competition_participants WHERE competition_id=?"
+                        if competition else "SELECT user_id,paid,paid_at FROM payments WHERE round_id=?",
+                        (competition["id"] if competition else round_row["id"],),
                     )
-                )
-                pick_count = db.execute(
-                    """
-                    SELECT COUNT(*)
-                    FROM picks p JOIN matches m ON m.id = p.match_id
-                    WHERE p.user_id = ? AND m.round_id = ?
-                    """,
-                    (member["id"], round_row["id"]),
-                ).fetchone()[0]
-                round_participants.append(
-                    {
-                        "id": member["id"],
-                        "name": member["name"],
-                        "team": member["team"],
-                        "paid": eligible,
-                        "pickCount": pick_count,
-                        "hasPicks": pick_count > 0,
+                }
+                pick_counts = {
+                    row["user_id"]: row["pick_count"] for row in db.execute(
+                        """SELECT p.user_id, COUNT(*) AS pick_count FROM picks p
+                           JOIN matches m ON m.id=p.match_id WHERE m.round_id=? GROUP BY p.user_id""",
+                        (round_row["id"],),
+                    )
+                }
+                for member in members:
+                    payment = payments_by_user.get(member["id"])
+                    if competition and payment is None:
+                        continue
+                    eligible = bool(payment and payment_is_eligible(bool(payment["paid"]), payment["paid_at"], deadline))
+                    pick_count = pick_counts.get(member["id"], 0)
+                    round_participants.append({
+                        "id": member["id"], "name": member["name"], "team": member["team"],
+                        "paid": eligible, "pickCount": pick_count, "hasPicks": pick_count > 0,
                         "blocked": bool(member["is_blocked"]),
-                    }
+                    })
+            match_pick_counts = {
+                row["match_id"]: row["pick_count"] for row in db.execute(
+                    """SELECT p.match_id, COUNT(*) AS pick_count FROM picks p
+                       JOIN matches m ON m.id=p.match_id WHERE m.round_id=? GROUP BY p.match_id""",
+                    (round_row["id"],)
                 )
+            } if round_details else {}
             payouts_by_user = {
                 payout["user_id"]: payout
                 for payout in db.execute(
@@ -4118,19 +4284,14 @@ def make_admin_state() -> dict[str, object]:
                             "awayResult": match["away_result"],
                             "cancelled": bool(match["cancelled"]),
                             "isFinal": bool(match["is_final"]),
-                            "pickCount": db.execute(
-                                "SELECT COUNT(*) FROM picks WHERE match_id = ?",
-                                (match["id"],),
-                            ).fetchone()[0],
+                            "pickCount": match_pick_counts.get(match["id"], 0),
                         }
                         for match in matches
                     ],
                 }
             )
         competitions_data = []
-        for competition in db.execute(
-            "SELECT * FROM competitions ORDER BY id DESC"
-        ):
+        for competition in competition_rows:
             competition_rounds = db.execute(
                 """
                 SELECT id, name, date_range, status, competition_round_number
@@ -4212,6 +4373,7 @@ def make_admin_state() -> dict[str, object]:
                     "name": competition["name"],
                     "season": competition["season"],
                     "seasonYear": catalog_text_year(competition["season"]),
+                    "logoDataUrl": competition["logo_data_url"],
                     "roundCount": competition["round_count"],
                     "status": competition["status"],
                     "entryFeeCents": competition["entry_fee_cents"],
@@ -4241,6 +4403,7 @@ def make_admin_state() -> dict[str, object]:
             )
         return {
             "currentSeason": current_catalog_season(),
+            **({"optimized": True, "section": section, "loadedSeason": season, "seasons": seasons} if compact else {}),
             "rounds": rounds_data,
             "tournaments": tournaments,
             "competitions": competitions_data,
@@ -4258,7 +4421,7 @@ def make_admin_state() -> dict[str, object]:
                     "SELECT id FROM wallet_withdrawals WHERE status IN ('approved', 'rejected') ORDER BY id DESC LIMIT 100) "
                     "ORDER BY CASE WHEN w.status IN ('pending', 'processing') THEN 0 ELSE 1 END, w.id DESC"
                 )
-            ],
+            ] if load_wallet else [],
             "walletPendingDeposits": [
                 {
                     "id": row["id"], "userId": row["user_id"],
@@ -4273,7 +4436,7 @@ def make_admin_state() -> dict[str, object]:
                     "JOIN users u ON u.id = d.user_id WHERE d.status = 'pending' "
                     "ORDER BY d.id ASC"
                 )
-            ],
+            ] if load_wallet else [],
             "members": [
                 {
                     **dict(member),
@@ -4302,7 +4465,7 @@ def make_admin_state() -> dict[str, object]:
                     ORDER BY id DESC LIMIT 50
                     """
                 )
-            ],
+            ] if not compact else [],
             "totalCollectedCents": sum(
                 round_data["totalCollectedCents"]
                 for round_data in rounds_data
@@ -4317,7 +4480,7 @@ def make_admin_state() -> dict[str, object]:
                 if round_data["competitionId"] is None
             )
             + sum(item["adminFeeCents"] for item in competitions_data),
-            "totalPaidOutCents": db.execute(
+            "totalPaidOutCents": sum(item["paidOutCents"] for item in rounds_data) if compact else db.execute(
                 "SELECT CAST(COALESCE(SUM(amount_cents), 0) AS BIGINT) "
                 "FROM prize_payouts"
             ).fetchone()[0],
@@ -4399,6 +4562,10 @@ class FutScoresHandler(BaseHTTPRequestHandler):
         content_type: str = "application/json; charset=utf-8",
         extra_headers: dict[str, str] | None = None,
     ) -> None:
+        if 200 <= status < 300 and self.command in ("POST", "PUT", "DELETE", "PATCH"):
+            route = urlsplit(self.path).path
+            if route.startswith("/api/admin/") or re.fullmatch(r"/api/competitions/\d+/participation", route):
+                invalidate_public_cache()
         if isinstance(payload, bytes):
             body = payload
         elif content_type.startswith("application/json"):
@@ -6213,10 +6380,38 @@ class FutScoresHandler(BaseHTTPRequestHandler):
             except RuntimeError as exc:
                 self._send(HTTPStatus.BAD_GATEWAY, {"error": str(exc)})
             return
+        logo_match = re.fullmatch(r"/api/pool-logo/(competition|weekly)/(\d+)", path)
+        if logo_match:
+            kind, raw_id = logo_match.groups()
+            key = public_cache_key(path)
+            hit, generation = cached_public_get(key)
+            if hit is None:
+                table = "competitions" if kind == "competition" else "rounds"
+                extra = "" if kind == "competition" else " AND competition_id IS NULL"
+                with connect_db() as db:
+                    row = db.execute(f"SELECT logo_data_url FROM {table} WHERE id=?{extra}", (int(raw_id),)).fetchone()
+                try:
+                    logo = normalize_pool_logo_data_url(row["logo_data_url"] if row else None)
+                except ValueError:
+                    logo = None
+                if not logo:
+                    self._send(HTTPStatus.NOT_FOUND, {"error": "Logo não encontrada."})
+                    return
+                header, encoded = logo.split(",", 1)
+                hit = (base64.b64decode(encoded), header[5:].split(";")[0])
+                cached_public_put(key, hit, generation, 3600)
+            self._send(HTTPStatus.OK, hit[0], hit[1], {"Cache-Control": "public, max-age=3600"})
+            return
         public_pool_match = re.fullmatch(r"/api/public/boloes/(competition|weekly)/(\d+)", path)
         if public_pool_match:
             pool_kind, raw_pool_id = public_pool_match.groups()
             pool_id = int(raw_pool_id)
+            compact = parse_qs(urlsplit(self.path).query).get("compact") == ["1"]
+            key = public_cache_key(path, compact)
+            hit, generation = cached_public_get(key) if compact else (None, 0)
+            if hit is not None:
+                self._send(HTTPStatus.OK, hit)
+                return
             with connect_db() as db:
                 crest_by_team = {
                     str(row["name"]).strip().casefold(): row["crest_url"]
@@ -6226,13 +6421,13 @@ class FutScoresHandler(BaseHTTPRequestHandler):
                 }
                 if pool_kind == "competition":
                     competition = db.execute(
-                        "SELECT * FROM competitions WHERE id = ?", (pool_id,)
+                        f"SELECT {COMPETITION_FIELDS}, " + (pool_logo_projection("competition") if compact else "logo_data_url") + " FROM competitions WHERE id = ?", (pool_id,)
                     ).fetchone()
                     if competition is None:
                         self._send(HTTPStatus.NOT_FOUND, {"error": "Bolão não encontrado."})
                         return
                     rounds = db.execute(
-                        "SELECT * FROM rounds WHERE competition_id = ? ORDER BY competition_round_number, id",
+                        f"SELECT {ROUND_FIELDS} FROM rounds WHERE competition_id = ? ORDER BY competition_round_number, id",
                         (pool_id,),
                     ).fetchall()
                     round_ids = [row["id"] for row in rounds]
@@ -6295,7 +6490,7 @@ class FutScoresHandler(BaseHTTPRequestHandler):
                         "standings": [{"id": x["id"], "rank": x["rank"], "name": x["name"], "teamCrestUrl": crest_by_team.get(str(x.get("team") or "").strip().casefold()), "points": x["points"], "exact": x["exact"], "outcomeCorrect": x["outcomeCorrect"], "payoutCents": x.get("payoutCents", 0)} for x in standings],
                     }
                 else:
-                    round_row = db.execute("SELECT * FROM rounds WHERE id = ? AND competition_id IS NULL", (pool_id,)).fetchone()
+                    round_row = db.execute(f"SELECT {ROUND_FIELDS}, " + (pool_logo_projection("weekly") if compact else "logo_data_url") + " FROM rounds WHERE id = ? AND competition_id IS NULL", (pool_id,)).fetchone()
                     if round_row is None:
                         self._send(HTTPStatus.NOT_FOUND, {"error": "Bolão não encontrado."})
                         return
@@ -6351,40 +6546,61 @@ class FutScoresHandler(BaseHTTPRequestHandler):
                         "matches": [{"id": m["id"], "startsAt": m["starts_at"], "home": m["home_team"], "away": m["away_team"], "homeCrestUrl": crest_by_team.get(str(m["home_team"] or "").strip().casefold()), "awayCrestUrl": crest_by_team.get(str(m["away_team"] or "").strip().casefold()), "homeResult": m["home_result"], "awayResult": m["away_result"], "cancelled": bool(m["cancelled"]), "tournament": m["tournament"] or "", "roundName": round_row["name"], "roundStatus": round_row["status"]} for m in rows],
                         "standings": [{"id": x["id"], "rank": x["rank"], "name": x["name"], "teamCrestUrl": crest_by_team.get(str(x.get("team") or "").strip().casefold()), "points": x["points"], "exact": x["exact"], "outcomeCorrect": x["outcomeCorrect"], "payoutCents": x.get("payoutCents", 0)} for x in standings],
                     }
+            if compact:
+                cached_public_put(key, detail, generation, 60 if detail["status"] == "finished" else 15)
             self._send(HTTPStatus.OK, detail)
             return
         if path == "/api/public/boloes":
+            query = parse_qs(urlsplit(self.path).query)
+            compact = query.get("compact") == ["1"]
+            try:
+                season = requested_season(query)
+            except ValueError as exc:
+                self._send(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
+            if compact and season is None:
+                season = str(current_catalog_season())
+            key = public_cache_key(path, season, compact)
+            hit, generation = cached_public_get(key) if compact else (None, 0)
+            if hit is not None:
+                self._send(HTTPStatus.OK, hit)
+                return
             with connect_db() as db:
+                years_c, years_w, seasons = pool_season_index(db) if season not in (None, "all") else ({}, {}, [])
+                c_where, c_params = in_sql("c.id", season_ids(years_c, season)) if season not in (None, "all") else ("1=1", ())
+                w_where, w_params = in_sql("r.id", season_ids(years_w, season)) if season not in (None, "all") else ("1=1", ())
                 competitions = db.execute(
-                    """
+                    f"""
                     SELECT c.id, c.name, c.season, c.status, c.round_count,
-                           c.entry_fee_cents, c.prize_pool_cents, c.logo_data_url,
+                           c.entry_fee_cents, c.prize_pool_cents, {pool_logo_projection("competition", "c") if compact else "c.logo_data_url"},
                            COUNT(DISTINCT r.id) AS created_rounds,
                            COUNT(DISTINCT CASE WHEN r.status = 'finished' THEN r.id END) AS finished_rounds,
                            COUNT(DISTINCT cp.user_id) AS participant_count
                     FROM competitions c
                     LEFT JOIN rounds r ON r.competition_id = c.id
                     LEFT JOIN competition_participants cp ON cp.competition_id = c.id
+                    WHERE {c_where}
                     GROUP BY c.id
                     ORDER BY CASE WHEN c.status = 'active' THEN 0 ELSE 1 END,
                              c.season DESC, c.name COLLATE NOCASE
-                    """
+                    """, c_params
                 ).fetchall()
                 weekly_rounds = db.execute(
-                    """
-                    SELECT r.id, r.name, r.date_range, r.status, r.prize_cents, r.logo_data_url,
+                    f"""
+                    SELECT r.id, r.name, r.date_range, r.status, r.prize_cents, {pool_logo_projection("weekly", "r") if compact else "r.logo_data_url"},
                            MIN(julianday(m.starts_at)) AS first_kickoff,
                            COUNT(DISTINCT m.id) AS match_count,
                            COUNT(DISTINCT p.user_id) AS participant_count
                     FROM rounds r
                     LEFT JOIN matches m ON m.round_id = r.id
                     LEFT JOIN payments p ON p.round_id = r.id AND p.paid = 1
-                    WHERE r.competition_id IS NULL
+                    WHERE r.competition_id IS NULL AND {w_where}
                     GROUP BY r.id
                     ORDER BY r.id DESC
-                    """
+                    """, w_params
                 ).fetchall()
-            self._send(HTTPStatus.OK, {
+            payload = {
+                **({"seasons": seasons, "loadedSeason": season} if compact else {}),
                 "currentSeason": current_catalog_season(),
                 "competitions": [
                     {
@@ -6412,13 +6628,16 @@ class FutScoresHandler(BaseHTTPRequestHandler):
                     }
                     for row in weekly_rounds
                 ],
-            })
+            }
+            if compact:
+                cached_public_put(key, payload, generation, 20)
+            self._send(HTTPStatus.OK, payload)
             return
         if path == "/api/account":
             user = self._require_user()
             if user:
                 with connect_db() as db:
-                    self._send(HTTPStatus.OK, make_account_overview(db, user["id"]))
+                    self._send(HTTPStatus.OK, make_account_overview(db, user["id"], compact=parse_qs(urlsplit(self.path).query).get("compact") == ["1"]))
             return
         if path == "/api/wallet":
             user = self._require_user()
@@ -6437,9 +6656,18 @@ class FutScoresHandler(BaseHTTPRequestHandler):
         if path == "/api/state":
             user = self._require_user()
             if user:
-                raw_round_id = parse_qs(urlsplit(self.path).query).get(
-                    "roundId", [None]
-                )[0]
+                query = parse_qs(urlsplit(self.path).query)
+                if query.get("view") == ["history"]:
+                    try:
+                        season = requested_season(query) or str(current_catalog_season())
+                    except ValueError as exc:
+                        self._send(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                        return
+                    with connect_db() as db:
+                        data = build_history_state(db, user["id"], season)
+                    self._send(HTTPStatus.OK, data)
+                    return
+                raw_round_id = query.get("roundId", [None])[0]
                 if raw_round_id is not None:
                     try:
                         round_id = int(raw_round_id)
@@ -6459,12 +6687,22 @@ class FutScoresHandler(BaseHTTPRequestHandler):
                     round_id = None
                 self._send(
                     HTTPStatus.OK,
-                    make_state(user["id"], requested_round_id=round_id),
+                    make_state(user["id"], requested_round_id=round_id, include_history=query.get("view") not in (["round"], ["brief"]), brief=query.get("view") == ["brief"]),
                 )
             return
         if path == "/api/admin":
             if self._require_admin():
-                self._send(HTTPStatus.OK, make_admin_state())
+                query = parse_qs(urlsplit(self.path).query)
+                section = query.get("section", [None])[0]
+                try:
+                    season = requested_season(query)
+                except ValueError as exc:
+                    self._send(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                if section is not None and (section not in ("overview", "rounds", "competitions", "wallet", "prizes", "registry") or season == "all"):
+                    self._send(HTTPStatus.BAD_REQUEST, {"error": "Filtro administrativo inválido."})
+                    return
+                self._send(HTTPStatus.OK, make_admin_state(season, section))
             return
         if path == "/api/teams":
             self._send(HTTPStatus.OK, {"teams": make_teams_state()})
@@ -6504,7 +6742,8 @@ class FutScoresHandler(BaseHTTPRequestHandler):
             content = content.replace(b"{{POLICY_REVIEWED}}", b"1" if reviewed else b"0")
             self._send(HTTPStatus.OK, content, content_type, {"Cache-Control": "no-store"})
             return
-        self._send(HTTPStatus.OK, content, content_type)
+        headers = {"Cache-Control": "public, max-age=86400"} if parse_qs(urlsplit(self.path).query).get("v") else None
+        self._send(HTTPStatus.OK, content, content_type, headers)
 
     def do_POST(self) -> None:
         if not self._allow_mutation(json_required=True):
