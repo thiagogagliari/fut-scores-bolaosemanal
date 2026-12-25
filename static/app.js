@@ -629,6 +629,27 @@ function openPasswordRecovery(email = "") {
   renderAuth();
 }
 
+function renderPasswordResetSuccess() {
+  app.innerHTML = `<main class="auth-recovery-page">
+    <a class="brand" href="/" aria-label="Fut Scores — início">FUT<span>//</span>SCORES</a>
+    <section class="auth-card auth-recovery-card auth-recovery-success" aria-labelledby="reset-success-title">
+      <div class="auth-reset-success-icon" aria-hidden="true">✓</div>
+      <p class="eyebrow">Segurança da conta</p>
+      <h2 id="reset-success-title" tabindex="-1">Senha redefinida com sucesso!</h2>
+      <p class="auth-recovery-description" role="status">Sua nova senha já está válida. Seu cadastro, saldo, palpites e histórico foram mantidos.</p>
+      <p class="auth-reset-success-note">Por segurança, suas sessões anteriores foram encerradas. Entre novamente com sua nova senha.</p>
+      <button class="primary-button" type="button" data-reset-success-login>Voltar para o login</button>
+    </section>
+  </main>${renderInstitutionalFooter()}`;
+  app.querySelector("#reset-success-title")?.focus();
+  app.querySelector("[data-reset-success-login]")?.addEventListener("click", () => {
+    state.recoveryMode = null;
+    state.recoveryToken = null;
+    state.register = false;
+    renderAuth();
+  });
+}
+
 function renderRecoveryAuth() {
   const resetting = state.recoveryMode === "reset";
   app.innerHTML = `<main class="auth-recovery-page">
@@ -674,7 +695,7 @@ function renderRecoveryAuth() {
         payload.token = state.recoveryToken;
         await api("/api/password/reset", {method: "POST", body: JSON.stringify(payload)});
         clearAuthenticatedState();
-        state.authNotice = "Senha redefinida com sucesso. Entre com sua nova senha.";
+        state.recoveryMode = "success";
         renderAuth();
       } else {
         const result = await api("/api/password/forgot", {method: "POST", body: JSON.stringify(payload)});
@@ -754,6 +775,7 @@ function securityFormEditing() {
 
 function renderAuth() {
   stopMatchClockTimer();
+  if (state.recoveryMode === "success") { renderPasswordResetSuccess(); return; }
   if (state.recoveryMode) { renderRecoveryAuth(); return; }
   const register = state.register;
   const policyVersion = register ? String(document.querySelector('meta[name="futscores-policy-version"]')?.content || "") : "";
