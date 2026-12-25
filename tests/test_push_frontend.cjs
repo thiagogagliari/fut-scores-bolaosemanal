@@ -7,7 +7,7 @@ const dialog={...element(),open:false,showModal(){this.open=true},close(){this.o
 let sub=null,enabled=false,subscriptions=0,requested=[],notificationClosed=0;
 const permissions={permission:"default"};
 const key=Buffer.alloc(65,1).toString("base64url");
-const reg={active:{postMessage(msg,ports){ports[0].postMessage({type:"FUTSCORES_PUSH_READY"})}},
+const reg={active:{postMessage(msg,ports){ports[0].postMessage({type:"FUTSCORES_PUSH_READY",version:2})}},
   pushManager:{async getSubscription(){return sub},async subscribe(){subscriptions++; permissions.permission="granted"; sub={endpoint:"https://fcm.googleapis.com/fcm/send/test",toJSON(){return {keys:{p256dh:"test",auth:"test"}}},async unsubscribe(){sub=null;enabled=false}}; return sub}},
   async getNotifications(){return [{close(){notificationClosed++}}]}
 };

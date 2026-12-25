@@ -160,12 +160,38 @@ class PushTests(unittest.TestCase):
         st,result=self.call("wallet/withdrawals",withdraw,"player",path="/api/")
         self.assertEqual(st,201); self.assertEqual(self.transport.call_args.args[2],"admin_withdrawal")
         self.assertEqual(self.call("wallet/withdrawals",withdraw,"player",path="/api/")[0],200)
-        self.assertEqual(self.transport.call_count,5)
+        self.assertEqual(self.transport.call_count,6)
         self.transport.return_value=201
         self.assertEqual(self.call(f"competitions/{cid}/participation",{},"player",path="/api/")[0],200)
         self.assertEqual(self.transport.call_args.args[2],"admin_season")
         self.assertEqual(self.call(f"competitions/{cid}/participation",{},"player",path="/api/")[0],200)
-        self.assertEqual(self.transport.call_count,6)
+        self.assertEqual(self.transport.call_count,7)
+    def test_admin_deposit_retries_transient_failure_only_for_admin(self):
+        self.activate()
+        with app.connect_db() as db:
+            db.execute("INSERT INTO app_settings(key,value) VALUES ('pix_payment_key','teste@example.test') ON CONFLICT(key) DO UPDATE SET value=excluded.value")
+        # The request is committed; transient provider failure does not lose the alert.
+        self.transport.side_effect=[503,201]
+        deposit={"amount":"10.00","paymentReference":"PUSHRETRY"+uuid4().hex[:12]}
+        with patch("builtins.print") as log:
+            code,result=self.call("wallet/deposits",deposit,"player",path="/api/")
+        self.assertEqual(code,201)
+        self.assertEqual(self.transport.call_count,2)
+        first,second=[call.args for call in self.transport.call_args_list]
+        self.assertEqual(first[0]["endpoint"],self.admin["endpoint"])
+        self.assertEqual(second[0]["endpoint"],self.admin["endpoint"])
+        self.assertEqual(first[2:],second[2:])
+        self.assertEqual(first[2],"admin_deposit")
+        self.assertTrue(any("accepted=1/1" in str(call) and "[503,201]" in str(call) for call in log.call_args_list))
+        self.assertEqual(self.call("wallet/deposits",deposit,"player",path="/api/")[0],200)
+        self.assertEqual(self.transport.call_count,2)
+        self.transport.side_effect=None; self.transport.return_value=403
+        self.assertFalse(app.send_push("admin_deposit"))
+        self.assertEqual(self.transport.call_count,3)  # Permanent error: no retry.
+        self.transport.return_value=429
+        self.assertFalse(app.send_push("admin_deposit"))
+        self.assertEqual(self.transport.call_count,4)  # Respect provider rate limit.
+
     def test_actual_pywebpush_encrypts_and_blocks_redirects(self):
         import requests
         with patch("requests.Session.send") as send:
@@ -179,6 +205,9 @@ class PushTests(unittest.TestCase):
                 req=send.call_args.args[0]
                 self.assertEqual(req.headers["Content-Encoding"],"aes128gcm")
                 self.assertIn("vapid",req.headers["Authorization"].lower())
+                self.assertEqual(req.headers["Urgency"],"high")
+                self.assertEqual(req.headers["TTL"],"900")
+                self.assertRegex(req.headers["Topic"],r"^[A-Za-z0-9_-]{16}$")
                 self.assertNotIn(b"player_support",req.body)
                 self.assertFalse(send.call_args.kwargs["allow_redirects"])
             finally: self.delivery.start()

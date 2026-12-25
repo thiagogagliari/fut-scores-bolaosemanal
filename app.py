@@ -3634,10 +3634,13 @@ def parse_push_subscription(body: dict[str, object]) -> tuple[str,str,str]:
     ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(),public)
     return endpoint, base64.urlsafe_b64encode(public).decode().rstrip("="), base64.urlsafe_b64encode(auth).decode().rstrip("=")
 
-def push_delivery(row: Any, config: dict[str,str], event: str) -> int:
+def push_delivery(row: Any, config: dict[str,str], event: str, delivery_id: str | None = None) -> int:
     """Return only provider status; never log endpoint, private key, or contents."""
     if not valid_push_endpoint(row["endpoint"]):
         return 410
+    # One opaque ID per logical notification, stable across transient retries.
+    # No user, payment or session IDs are exposed in the payload or logs.
+    delivery_id = delivery_id or secrets.token_urlsafe(12)
     try:
         from pywebpush import webpush
         import requests
@@ -3648,9 +3651,11 @@ def push_delivery(row: Any, config: dict[str,str], event: str) -> int:
         with NoRedirectSession() as session:
             response = webpush(
                 subscription_info={"endpoint":row["endpoint"],"keys":{"p256dh":row["p256dh"],"auth":row["auth"]}},
-                data=json.dumps({"event":event}, separators=(",",":")),
+                data=json.dumps({"event":event,"deliveryId":delivery_id}, separators=(",",":")),
                 vapid_private_key=config["private"], vapid_claims={"sub":config["subject"]},
-                ttl=300, timeout=2.5, requests_session=session,
+                # Distinct Topics for distinct events; retries replace a queued copy.
+                headers={"Urgency":"high","Topic":delivery_id},
+                ttl=900, timeout=3.5, requests_session=session,
             )
         return int(response.status_code)
     except Exception as exc:
@@ -3658,10 +3663,17 @@ def push_delivery(row: Any, config: dict[str,str], event: str) -> int:
         return int(response.status_code) if response is not None else 0
 
 def send_push(event: str, user_id: int | None = None, session_token: str | None = None) -> bool:
-    """Best-effort after commit, bounded concurrency. Existing in-site notices are authoritative."""
+    """Best-effort after commit. Retry a transient failure once; never undo the action."""
+    if event not in PUSH_EVENTS:
+        return False
+    delivery_id = secrets.token_urlsafe(12)
     try:
         config = push_config()
-        if not config or event not in PUSH_EVENTS:
+        if not config:
+            # When Web Push is optional and not configured, existing site operation is unchanged.
+            if event.startswith("admin_") or os.environ.get("FUTSCORES_VAPID_PUBLIC_KEY"):
+                outcome = "config_invalid" if os.environ.get("FUTSCORES_VAPID_PUBLIC_KEY") else "config_missing"
+                print(f"FUTSCORES PUSH event={event} outcome={outcome}", flush=True)
             return False
         query = """SELECT ps.endpoint,ps.p256dh,ps.auth,ps.session_token FROM push_subscriptions ps
             JOIN sessions s ON s.token=ps.session_token JOIN users u ON u.id=s.user_id
@@ -3679,22 +3691,44 @@ def send_push(event: str, user_id: int | None = None, session_token: str | None 
             return False
         with connect_db() as db:
             rows = db.execute(query+" ORDER BY ps.updated_at DESC LIMIT 20",tuple(params)).fetchall()
+        # This includes successful delivery as well as zero recipients, for troubleshooting
+        # production automatic events without recording endpoint URLs or user details.
+        print(f"FUTSCORES PUSH event={event} delivery={delivery_id} devices={len(rows)}", flush=True)
         if not rows:
             return False
-        from concurrent.futures import ThreadPoolExecutor
-        with ThreadPoolExecutor(max_workers=min(20,len(rows))) as pool:
-            outcomes = list(pool.map(lambda row:push_delivery(row,config,event),rows))
+        def deliver(row):
+            statuses = [push_delivery(row,config,event,delivery_id)]
+            # Do not retry authorization errors, expired subscriptions, redirects or 429
+            # (the provider may require waiting). Successful sends are never repeated.
+            if statuses[-1] in (0, 408, 500, 502, 503, 504):
+                time.sleep(0.25)
+                statuses.append(push_delivery(row,config,event,delivery_id))
+            return statuses
+        # One admin/device is the common case: use the current serverless HTTP invocation
+        # directly instead of creating a thread for the delivery.
+        if len(rows) == 1:
+            histories = [deliver(rows[0])]
+        else:
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(max_workers=min(20,len(rows))) as pool:
+                histories = list(pool.map(deliver,rows))
+        outcomes = [history[-1] for history in histories]
+        accepted = sum(200 <= status < 300 for status in outcomes)
+        print(f"FUTSCORES PUSH event={event} delivery={delivery_id} accepted={accepted}/{len(rows)} "
+              f"provider_statuses={json.dumps(histories,separators=(',',':'))}", flush=True)
         expired = [row for row,status in zip(rows,outcomes) if status in (404,410)]
         if expired:
-            with connect_db() as db:
-                for row in expired:
-                    db.execute("DELETE FROM push_subscriptions WHERE endpoint=? AND session_token=? AND auth=?",
-                               (row["endpoint"],row["session_token"],row["auth"]))
-        if any(not 200 <= status < 300 and status not in (404,410) for status in outcomes):
-            print("FUTSCORES: entrega push temporariamente indisponível.")
-        return any(200 <= status < 300 for status in outcomes)
-    except Exception:
-        print("FUTSCORES: envio push indisponível; operação principal preservada.")
+            try:
+                with connect_db() as db:
+                    for row in expired:
+                        db.execute("DELETE FROM push_subscriptions WHERE endpoint=? AND session_token=? AND auth=?",
+                                   (row["endpoint"],row["session_token"],row["auth"]))
+            except Exception as exc:
+                print(f"FUTSCORES PUSH event={event} cleanup_error={type(exc).__name__}", flush=True)
+        return accepted > 0
+    except Exception as exc:
+        # Never print raw exception messages (they may contain subscription credentials).
+        print(f"FUTSCORES PUSH event={event} delivery={delivery_id} outcome=error type={type(exc).__name__}", flush=True)
         return False
 
 
@@ -7990,6 +8024,8 @@ class FutScoresHandler(BaseHTTPRequestHandler):
                     if existing["amount_cents"] != amount_cents:
                         self._send(HTTPStatus.CONFLICT, {"error": "Este comprovante já está associado a outro valor."})
                     else:
+                        if os.environ.get("FUTSCORES_VAPID_PUBLIC_KEY"):
+                            print("FUTSCORES PUSH event=admin_deposit outcome=existing_request_no_repeat", flush=True)
                         self._send(HTTPStatus.OK, {"ok":True,"depositId":existing["id"],"status":existing["status"]})
                     return
                 pix = get_pix_payment_settings(db)

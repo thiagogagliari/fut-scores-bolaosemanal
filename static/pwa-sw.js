@@ -68,7 +68,7 @@ self.addEventListener("fetch", event => {
 // Only the fixed public offline assets are cached by either worker version.
 self.addEventListener("message", event => {
   if (event.data?.type === "FUTSCORES_PUSH_CHECK") {
-    event.ports[0]?.postMessage({type:"FUTSCORES_PUSH_READY"});
+    event.ports[0]?.postMessage({type:"FUTSCORES_PUSH_READY",version:2});
   } else if (event.data?.type === "FUTSCORES_PUSH_ACTIVATE") {
     event.waitUntil(self.skipWaiting());
   }
@@ -86,14 +86,17 @@ const PUSH_COPY = Object.freeze({
   test:"Notificações do FUTSCORES funcionando neste dispositivo.",
 });
 self.addEventListener("push", event => {
-  let kind;
-  try { kind = event.data?.json()?.event; } catch (_) {}
+  let kind, deliveryId;
+  try { const payload = event.data?.json(); kind = payload?.event; deliveryId = payload?.deliveryId; } catch (_) {}
   const valid = typeof kind === "string" && Object.prototype.hasOwnProperty.call(PUSH_COPY,kind);
   // A fixed allowlist prevents arbitrary content, URLs, and private details on lock screens.
+  // Separate new notices of the same category; retries reuse the same tag and do not
+  // trigger a second sound/vibration if the first copy is still displayed.
+  const unique = typeof deliveryId === "string" && /^[A-Za-z0-9_-]{16}$/.test(deliveryId) ? deliveryId : null;
   event.waitUntil(self.registration.showNotification("FUTSCORES", {
     body:valid ? PUSH_COPY[kind] : "Você tem uma nova atualização. Consulte o FUTSCORES.",
     icon:"/static/pwa-icon-192.png", badge:"/static/pwa-icon-192.png",
-    tag:"futscores-"+(valid ? kind : "update"),
+    tag:"futscores-"+(valid ? kind : "update")+(unique ? "-"+unique : ""),
   }));
 });
 self.addEventListener("notificationclick", event => {

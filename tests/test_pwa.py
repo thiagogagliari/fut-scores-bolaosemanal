@@ -84,14 +84,14 @@ class PWATests(unittest.TestCase):
         self.assertIn(b'/static/pwa.js?v=pwa-v1', body)
         self.assertIn(b'id="pwa-install-dialog"', body)
         self.assertIn(b'id="push-settings-dialog"', body)
-        self.assertIn(b'/static/push.js?v=push-v1', body)
+        self.assertIn(b'/static/push.js?v=push-v2', body)
         self.assertIn(b'id="app"', body)
         self.assertIn(b'id="toast-region"', body)
         self.assertNotIn(b"{{POLICY_VERSION}}", body)
         self.assertEqual(headers["Cache-Control"], "no-store")
         self.assertIn("script-src 'self'", headers["Content-Security-Policy"])
         for asset in ("/static/pwa.js?v=pwa-v1", "/static/pwa.css?v=pwa-v1",
-                      "/static/pwa-icon-180.png", "/static/SofascoreSans-Bold.ttf", "/static/push.js?v=push-v1", "/static/push.css?v=push-v1"):
+                      "/static/pwa-icon-180.png", "/static/SofascoreSans-Bold.ttf", "/static/push.js?v=push-v2", "/static/push.css?v=push-v1"):
             self.assertEqual(self.get(asset, True)[0], 200, asset)
         self.init_mock.assert_not_called()
 

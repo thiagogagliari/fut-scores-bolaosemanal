@@ -43,7 +43,7 @@
       const channel = new MessageChannel();
       const finish = value => { clearTimeout(timer); channel.port1.close(); resolve(value); };
       const timer = setTimeout(() => finish(false), 650);
-      channel.port1.onmessage = event => finish(event.data?.type === "FUTSCORES_PUSH_READY");
+      channel.port1.onmessage = event => finish(event.data?.type === "FUTSCORES_PUSH_READY" && event.data?.version === 2);
       try { worker.postMessage({type:"FUTSCORES_PUSH_CHECK"},[channel.port2]); }
       catch (_) { finish(false); }
     });
