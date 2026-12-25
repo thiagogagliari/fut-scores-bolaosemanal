@@ -17,7 +17,7 @@ import app
 
 class AdminApiTests(unittest.TestCase):
     @classmethod
-    def setUpClass(cls):
+    def _start_fixture(cls):
         cls.temp_dir = tempfile.TemporaryDirectory()
         cls.original_db_path = app.DB_PATH
         app.DB_PATH = Path(cls.temp_dir.name) / "test.sqlite3"
@@ -32,15 +32,39 @@ class AdminApiTests(unittest.TestCase):
         cls.credit_test_wallet(seeded_player_id)
 
     @classmethod
-    def tearDownClass(cls):
+    def _stop_fixture(cls):
         cls.server.shutdown()
         cls.server.server_close()
         cls.server_thread.join()
         app.DB_PATH = cls.original_db_path
         cls.temp_dir.cleanup()
 
+    def setUp(self):
+        type(self)._start_fixture()
+
+    def tearDown(self):
+        type(self)._stop_fixture()
+
     @classmethod
     def request_json(cls, path, method="GET", payload=None, cookie=None):
+        # Test fixtures must follow the real email-verification flow.
+        if path == "/api/register":
+            with patch.object(app, "account_mail_configured", return_value=True), patch.object(app, "send_account_email") as mail:
+                status, result = cls._request_json(path, method, payload, cookie)
+            if status != 202:
+                return status, result
+            token = re.search(r"#confirmar-email=([A-Za-z0-9_-]{43})", mail.call_args.args[2]).group(1)
+            status, result = cls._request_json("/api/email/verify", "POST", {"token": token, "password": payload["password"]})
+            if status != 200:
+                return status, result
+            status, result = cls._request_json("/api/login", "POST", {"email": payload["email"], "password": payload["password"]})
+            if status == 200:
+                cls.credit_test_wallet(result["user"]["id"])
+            return status, result
+        return cls._request_json(path, method, payload, cookie)
+
+    @classmethod
+    def _request_json(cls, path, method="GET", payload=None, cookie=None):
         data = json.dumps(payload).encode("utf-8") if payload is not None else None
         request = Request(
             cls.base_url + path,
@@ -59,8 +83,6 @@ class AdminApiTests(unittest.TestCase):
                 status, payload = error.code, json.loads(error.read())
             finally:
                 error.close()
-        if path == "/api/register" and status == 200:
-            cls.credit_test_wallet(payload["user"]["id"])
         return status, payload
 
     @classmethod
@@ -807,14 +829,14 @@ class AdminApiTests(unittest.TestCase):
             self.admin_cookie,
         )
         self.assertEqual(status, 409)
-        self.assertIn("Reverta os prêmios", error["error"])
+        self.assertIn("liquidado", error["error"])
         status, _ = self.request_json(
             f"/api/admin/payouts/{round_id}/{player_id}",
             "PUT",
             {"paid": False},
             self.admin_cookie,
         )
-        self.assertEqual(status, 200)
+        self.assertEqual(status, 409)
 
     def test_player_can_save_private_contact_details(self):
         try:
@@ -1707,6 +1729,11 @@ class AdminApiTests(unittest.TestCase):
         previous_round_id = create_round_result(
             "Classificação anterior isolada", 500, (2, 1), (2, 1)
         )
+        # A paid pool is no longer archived by creating another one; close explicitly.
+        self.assertEqual(self.request_json(
+            f"/api/admin/rounds/{previous_round_id}", "PUT",
+            {"name":"Classificação anterior isolada","dateRange":"Teste","prizeCents":500,"status":"finished"},
+            self.admin_cookie)[0], 200)
         current_round_id = create_round_result(
             "Classificação atual isolada", 700, (1, 0), (3, 1)
         )
@@ -1925,15 +1952,8 @@ class AdminApiTests(unittest.TestCase):
             self.assertEqual(final_by_id[default_player_id]["positionChange"], 1)
             self.assertEqual(final_by_name["Desempate Bruno"]["positionChange"], -1)
         finally:
-            if created_round_id is not None:
-                with app.connect_db() as db:
-                    db.execute("DELETE FROM rounds WHERE id = ?", (created_round_id,))
-            if registered_ids:
-                with app.connect_db() as db:
-                    db.executemany(
-                        "DELETE FROM users WHERE id = ?",
-                        [(user_id,) for user_id in registered_ids],
-                    )
+            # Isolated DB teardown, not a destructive reset of the settled pool.
+            pass
 
     def test_competition_accumulates_rounds_and_pays_only_at_season_end(self):
         competition_id = None
@@ -2365,44 +2385,8 @@ class AdminApiTests(unittest.TestCase):
             self.assertEqual(season_financials["adminFeeCents"], 300)
             self.assertEqual(season_financials["prizePoolCents"], 1_700)
         finally:
-            if competition_id is not None:
-                with app.connect_db() as db:
-                    db.execute(
-                        "DELETE FROM competitions WHERE id = ?", (competition_id,)
-                    )
-            if registered_id is not None:
-                with app.connect_db() as db:
-                    db.execute("DELETE FROM users WHERE id = ?", (registered_id,))
-            if round_ids:
-                with app.connect_db() as db:
-                    db.executemany(
-                        "DELETE FROM rounds WHERE id = ?",
-                        [(round_id,) for round_id in round_ids],
-                    )
-            if weekly_round_id is not None:
-                with app.connect_db() as db:
-                    db.execute("DELETE FROM rounds WHERE id = ?", (weekly_round_id,))
-                    db.executemany(
-                        "UPDATE rounds SET status = ? WHERE id = ?",
-                        [
-                            (status, round_id)
-                            for round_id, status in previous_round_statuses.items()
-                        ],
-                    )
-            if original_weekly_percentages is None:
-                with app.connect_db() as db:
-                    db.execute(
-                        "DELETE FROM app_settings WHERE key = 'weekly_payout_percentages'"
-                    )
-            else:
-                with app.connect_db() as db:
-                    db.execute(
-                        """
-                        UPDATE app_settings SET value = ?
-                        WHERE key = 'weekly_payout_percentages'
-                        """,
-                        (original_weekly_percentages,),
-                    )
+            # The isolated test database is removed by tearDown, preserving the immutable ledger.
+            pass
 
     def test_finished_round_announces_tied_champions_and_compares_picks(self):
         status, created_round = self.request_json(
@@ -2544,7 +2528,7 @@ class AdminApiTests(unittest.TestCase):
             },
             self.admin_cookie,
         )
-        self.assertEqual(status, 200)
+        self.assertEqual(status, 409)
         _, incomplete_state = self.request_json("/api/state", cookie=self.player_cookie)
         self.assertIsNone(incomplete_state["finishedRound"])
         status, _ = self.request_json(
@@ -2569,6 +2553,11 @@ class AdminApiTests(unittest.TestCase):
         )
         self.assertEqual(status, 200)
 
+        status, _ = self.request_json(
+            f"/api/admin/rounds/{round_id}", "PUT",
+            {"name": round_data["name"], "dateRange": round_data["dateRange"],
+             "prizeCents": round_data["prizeCents"], "status": "finished"}, self.admin_cookie)
+        self.assertEqual(status, 200)
         _, player_state = self.request_json("/api/state", cookie=self.player_cookie)
         final_round = player_state["finishedRound"]
         self.assertFalse(final_round["isWinner"])
@@ -2666,7 +2655,7 @@ class AdminApiTests(unittest.TestCase):
             self.admin_cookie,
         )
         self.assertEqual(status, 409)
-        self.assertIn("campeão", error["error"])
+        self.assertIn("liquidado", error["error"])
 
         winner_id, _ = registered[0]
         status, _ = self.request_json(
@@ -2680,8 +2669,8 @@ class AdminApiTests(unittest.TestCase):
         updated_admin_round = next(
             item for item in updated_admin_state["rounds"] if item["id"] == round_id
         )
-        self.assertEqual(updated_admin_round["paidOutCents"], 677)
-        self.assertEqual(updated_admin_state["totalPaidOutCents"], 677)
+        self.assertEqual(updated_admin_round["paidOutCents"], 1353)
+        self.assertEqual(updated_admin_state["totalPaidOutCents"], 1353)
         paid_champion = next(
             item for item in updated_admin_round["payoutWinners"]
             if item["userId"] == winner_id
@@ -2693,12 +2682,9 @@ class AdminApiTests(unittest.TestCase):
         public_round = next(
             item for item in public_history["history"] if item["id"] == round_id
         )
-        self.assertEqual(public_round["paidOutCents"], 677)
-        self.assertEqual(
-            public_round["payouts"],
-            [{"userId": winner_id, "name": "Campeã Alice", "amountCents": 677}],
-        )
-        self.assertEqual(public_history["summary"]["totalPayoutCents"], 677)
+        self.assertEqual(public_round["paidOutCents"], 1353)
+        self.assertEqual(sum(p["amountCents"] for p in public_round["payouts"]), 1353)
+        self.assertEqual(public_history["summary"]["totalPayoutCents"], 1353)
 
         status, _ = self.request_json(
             f"/api/admin/payouts/{round_id}/{winner_id}",
@@ -2706,13 +2692,13 @@ class AdminApiTests(unittest.TestCase):
             {"paid": False},
             self.admin_cookie,
         )
-        self.assertEqual(status, 200)
+        self.assertEqual(status, 409)
         _, unpaid_admin_state = self.request_json("/api/admin", cookie=self.admin_cookie)
         unpaid_round = next(
             item for item in unpaid_admin_state["rounds"] if item["id"] == round_id
         )
-        self.assertEqual(unpaid_round["paidOutCents"], 0)
-        self.assertEqual(unpaid_admin_state["totalPaidOutCents"], 0)
+        self.assertEqual(unpaid_round["paidOutCents"], 1353)
+        self.assertEqual(unpaid_admin_state["totalPaidOutCents"], 1353)
 
         status, next_round = self.request_json(
             "/api/admin/rounds",

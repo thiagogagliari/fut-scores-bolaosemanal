@@ -79,7 +79,7 @@ class PWATests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn(b'<link rel="manifest" href="/manifest.webmanifest">', body)
         self.assertIn(b'content="FUTSCORES"', body)
-        self.assertIn(b'/static/app.js?v=push-stage-v98', body)
+        self.assertIn(b'/static/app.js?v=settlement-v99', body)
         self.assertIn(b'/static/style.css?v=notifications-support-v96', body)
         self.assertIn(b'/static/pwa.js?v=pwa-v1', body)
         self.assertIn(b'id="pwa-install-dialog"', body)

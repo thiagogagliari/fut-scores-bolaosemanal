@@ -1,0 +1,84 @@
+FUTSCORES — liquidação automática de bolões e comissão
+====================================================
+
+PACOTE DE ATUALIZAÇÃO
+Substitua os seguintes arquivos no projeto FORK, respeitando as pastas:
+  app.py
+  static/app.js
+  templates/index.html
+
+Os arquivos tests/ são testes automatizados de regressão (podem ser
+copiados junto com os arquivos de produção; não são servidos pelo site).
+Este texto é apenas um guia; não precisa ser colocado na aplicação.
+
+INSTALAÇÃO
+1. Faça backup do banco Neon antes de publicar a atualização.
+2. Extraia o ZIP sobre a raiz do seu projeto, substituindo os arquivos acima.
+3. Não é necessário mudar DATABASE_URL, variáveis do Neon/Vercel,
+   credenciais, API de futebol, SMTP ou chaves de notificações.
+   Na primeira chamada de API, a migração aditiva cria a tabela
+   pool_settlements e as proteções. Não recria nem apaga tabelas antigas.
+4. No terminal do repositório:
+   git add app.py static/app.js templates/index.html tests/test_admin.py tests/test_pwa.py tests/test_pool_settlement.py tests/test_settlement_frontend.cjs
+   git commit -m "Liquidação automática e segura dos bolões"
+   git push
+5. Aguarde o deploy no Vercel; teste antes de encerrar uma competição real.
+
+COMO USAR
+- Semanal: Administração > Rodadas > selecione o bolão, confira resultados
+  oficiais, escolha Encerrada e salve. Confirme na janela de aviso.
+- Temporada: encerre cada rodada após registrar os resultados. Somente
+  ao finalizar a temporada completa em Competições são feitos os créditos.
+- A conta administrativa que confirma o encerramento recebe a comissão
+  na própria carteira interna (10% nas novas semanais, 15% em temporadas;
+  percentuais históricos cadastrados são mantidos).
+- O relatório financeiro identifica o bolão liquidado, a comissão já
+  creditada e os pagamentos confirmados. O extrato de cada vencedor
+  registra o prêmio, e o do administrador registra a comissão.
+- Inscrições efetivamente debitadas compõem o prêmio mesmo se o participante
+  esquecer de palpitar. A classificação exige ao menos um palpite válido,
+  conforme as regras existentes.
+- Se há menos classificados do que posições pagas, os percentuais das
+  posições ocupadas são normalizados proporcionalmente. Ex.: para 60/30/10
+  e dois classificados, o prêmio líquido de R$ 180,00 é dividido em
+  R$ 120,00 e R$ 60,00. Empate integral soma os valores das posições
+  ocupadas pelo grupo e divide igualmente, ajustados eventuais centavos.
+- Se não houver nenhum classificado e houver prêmio a distribuir, o
+  encerramento é bloqueado para conferência. Nenhum crédito é lançado.
+- Um novo bolão semanal não encerra implicitamente outro com inscrições
+  confirmadas. Ele continua disponível para encerramento explícito.
+- Para bolões que já estavam encerrados antes da atualização, nada é
+  creditado retroativamente. O fluxo manual antigo continua disponível
+  para esses registros. O sistema não presume que valores antes pagos
+  por fora nunca foram pagos.
+- A liquidação é um crédito interno; não se trata de transferência Pix.
+  Notificações push usam o fluxo existente, após o commit, e dependem
+  de dispositivo inscrito e disponibilidade do provedor.
+
+SEGURANÇA
+- Autorização de administrador, validação no servidor, conferência de
+  resultados e conciliação dos débitos reais.
+- Créditos, premiações, comissão, encerramento e registro de auditoria na
+  mesma transação; uma falha reverte tudo.
+- Chaves únicas de liquidação e de extrato, bloqueios de concorrência e
+  repetição idempotente. Não é possível desmarcar pagamentos automáticos
+  nem reabrir ou alterar os resultados após a liquidação pela interface.
+- Guardas no banco para proteger partidas, palpites, inscrições, registros
+  de prêmios, comissões e comprovantes da liquidação.
+- Divergências de inscrições legadas ou pagamentos anteriores bloqueiam
+  a liquidação para conferência, sem criar dinheiro.
+- Não entregue credenciais do banco a participantes. Triggers não protegem
+  contra um proprietário do banco que possa desativá-los.
+- Depois de uma liquidação real, não use um deploy antigo para movimentar
+  os créditos; em caso de erro, preserve os registros e faça correção
+  auditada. Não apague a tabela nem os registros.
+
+VALIDAÇÃO
+Foram testados localmente os fluxos semanais e sazonais, conciliação,
+falta de resultados, pagamentos duplicados simultâneos, rollback em falha
+da comissão, regra proporcional, ausência de palpites, histórico legado,
+proteções de SQL, notificações e interface.
+Os testes não acessam o banco Neon de produção. A geração da migração
+PostgreSQL foi verificada, mas não foi executada contra um servidor
+PostgreSQL real neste ambiente. Recomenda-se primeiro um teste com um
+bolão e carteira de teste em banco/branch separado.

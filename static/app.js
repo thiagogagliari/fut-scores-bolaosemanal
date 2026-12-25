@@ -1430,7 +1430,7 @@ function renderActivePoolPrizes() {
           <div><strong>${prize.place}º lugar</strong><span>${prize.percent}% do prêmio líquido</span></div>
           <b>${formatCurrency(prize.amountCents)}</b>
         </article>`).join("")}</div>
-        <p class="subtle">Valores sem empates e com arrecadação atual. A distribuição final segue as regras de desempate, o rateio e a classificação ao encerramento ${isCompetition ? "da temporada" : "da rodada"}.</p>`
+        <p class="subtle">Valores sem empates e com arrecadação atual. A distribuição final segue os critérios de desempate e a classificação ao encerramento ${isCompetition ? "da temporada" : "da rodada"}. Inscrições confirmadas compõem a premiação mesmo sem palpite. Se faltarem posições premiadas, a parcela restante será redistribuída proporcionalmente entre os palpiteiros classificados.</p>`
         : '<p class="empty-note">Distribuição ainda não disponível.</p>'}
     </div>
   </section>`;
@@ -1760,7 +1760,7 @@ function renderRoundWinnerCard(winner, matches) {
         <small>Palpite ${pick.pick ? `${pick.pick[0]} × ${pick.pick[1]}` : "não enviado"} · +${pick.points} ponto(s)${pick.boosted ? " · bônus 2×" : ""}${pick.exact ? " · placar exato" : ""}</small>${renderPointBreakdown(pick.breakdown)}</p>`).join("")}
       ${standoutMatches.length > topMatches.length ? `<small>e mais ${standoutMatches.length - topMatches.length} jogo(s) com pontuação</small>` : ""}</div>`
       : `<span class="round-winner-no-highlight">Não pontuou individualmente em nenhum jogo válido.</span>`}
-    <b>Recebe ${formatCurrency(winner.payoutCents)}</b></div>`;
+    <b>${winner.paidAt ? "Creditado" : "Recebe"} ${formatCurrency(winner.payoutCents)}</b></div>`;
 }
 
 function renderFinishedRoundAnnouncement() {
@@ -1779,9 +1779,9 @@ function renderFinishedRoundAnnouncement() {
         : `Rodada encerrada · premiados: ${championNames}`
       : isCompetition ? "Campeonato encerrado" : "Rodada encerrada";
   const summary = finishedRound.isWinner
-    ? `Parabéns! Você ficou na posição ${finishedRound.userRank}, marcou ${finishedRound.userPoints} pontos e receberá ${formatCurrency(finishedRound.userPayoutCents)}.`
+    ? `Parabéns! Você ficou na posição ${finishedRound.userRank}, marcou ${finishedRound.userPoints} pontos e ${finishedRound.settlement ? "recebeu na carteira" : "receberá"} ${formatCurrency(finishedRound.userPayoutCents)}.`
     : champions.length
-      ? `Você marcou ${finishedRound.userPoints} pontos e terminou na posição ${finishedRound.userRank || "não classificado"}. ${championNames} ${champions.length === 1 ? "recebe" : "recebem"} a premiação conforme a classificação final.`
+      ? `Você marcou ${finishedRound.userPoints} pontos e terminou na posição ${finishedRound.userRank || "não classificado"}. ${championNames} ${finishedRound.settlement ? (champions.length === 1 ? "recebeu" : "receberam") : (champions.length === 1 ? "recebe" : "recebem")} a premiação conforme a classificação final.`
       : isCompetition ? "Não houve participantes elegíveis na classificação final." : "Nenhum participante enviou palpites nesta rodada.";
 
   return `<section class="round-result-announcement" role="status" aria-live="polite">
@@ -1790,7 +1790,8 @@ function renderFinishedRoundAnnouncement() {
       <p class="round-user-position">Sua posição final: <strong>${finishedRound.userRank ? `#${finishedRound.userRank}` : "Não classificado"}</strong></p></div>
       <span class="round-result-pool">Prêmio total <strong>${formatCurrency(finishedRound.poolCents)}</strong></span>
     </div>
-    ${finishedRound.isWinner && finishedRound.userVerificationCode ? `<div class="winner-verification" role="note">
+    ${finishedRound.settlement ? '<p class="round-eligibility eligible">Premiação distribuída automaticamente nas carteiras dos vencedores.</p>' : ""}
+    ${finishedRound.isWinner && finishedRound.userVerificationCode && !finishedRound.settlement ? `<div class="winner-verification" role="note">
       <span>Código de confirmação do campeão</span>
       <strong>${escapeText(finishedRound.userVerificationCode)}</strong>
       <small>Informe este código ao administrador do torneio para confirmar sua vitória.</small>
@@ -3859,7 +3860,8 @@ function renderAdmin() {
       <div class="panel-heading"><div><h2>Relatório financeiro do bolão</h2><span class="subtle">${escapeText(seasonLabel)} · valores efetivamente entregues aos campeões</span></div></div>
       <div class="payout-report-totals">
         <span>Arrecadado na temporada <strong>${formatCurrency(finances.collectedCents)}</strong></span>
-        <span>Minha comissão (10% semanal · 15% longo) <strong>${formatCurrency(finances.adminFeesCents)}</strong></span>
+        <span>Comissão prevista (10% semanal · 15% longo) <strong>${formatCurrency(finances.adminFeesCents)}</strong></span>
+        <span>Comissão creditada <strong>${formatCurrency(reportRounds.reduce((sum, item) => sum + Number(item.settlement?.commissionCents || 0), 0))}</strong></span>
         <span>Premiações pendentes <strong>${formatCurrency(pendingPrizeCents)}</strong></span>
         <span>Prêmios efetivamente pagos <strong>${formatCurrency(finances.paidOutCents)}</strong></span>
       </div>
@@ -3869,10 +3871,11 @@ function renderAdmin() {
           <span>Administrador (${round.adminFeePercent}%) <b>${formatCurrency(round.competitionId ? round.competitionAdminFeeCents || 0 : round.adminFeeCents || 0)}</b></span>
           <span>Prêmio calculado <b>${formatCurrency(round.calculatedPrizeCents || 0)}</b></span>
           <span>Pago <b>${formatCurrency(round.paidOutCents || 0)}</b></span></div>
+        ${round.settlement ? `<p class="competition-finished-label">Liquidado automaticamente · Comissão creditada: ${formatCurrency(round.settlement.commissionCents)} · ${formatNoticeDate(round.settlement.settledAt)}</p>` : ""}
         ${round.payoutWinners?.length ? `<div class="payout-report-winners">${round.payoutWinners.map((winner) => `<label class="payout-report-winner">
           <span><strong>${escapeText(winner.name)}</strong><small>Prêmio: ${formatCurrency(winner.dueCents)}${winner.paidAt ? ` · Entregue: ${new Date(winner.paidAt).toLocaleDateString("pt-BR")}` : " · Aguardando entrega"}</small></span>
           <span class="payout-confirm-state">${winner.paidCents ? `Pago ${formatCurrency(winner.paidCents)}` : "Não pago"}</span>
-          <input type="checkbox" data-payout="${winner.userId}" data-payout-round="${round.id}" aria-label="Marcar prêmio de ${escapeText(winner.name)} como pago" ${winner.paidAt ? "checked" : ""}>
+          <input type="checkbox" data-payout="${winner.userId}" data-payout-round="${round.id}" aria-label="Marcar prêmio de ${escapeText(winner.name)} como pago" ${winner.paidAt ? "checked" : ""} ${round.settlement ? 'disabled title="Liquidação automática definitiva"' : ""}>
         </label>`).join("")}</div>` : `<p class="payout-report-empty">${round.status === "active" ? "Rodada em andamento." : "Sem campeões elegíveis com resultados completos."}</p>`}
       </article>`).join("") || `<p class="empty-note">Nenhuma rodada disponível para o relatório de premiações nesta temporada.</p>`}</div>
     </section>`;
@@ -3938,7 +3941,7 @@ function renderAdmin() {
           </div>
           <div class="competition-admin-actions">
             ${competition.status === "finished"
-              ? `<b class="competition-finished-label">Temporada encerrada</b>`
+              ? `<b class="competition-finished-label">${competition.settlement ? "Temporada encerrada · valores creditados" : "Temporada encerrada"}</b>`
               : `<button class="delete-button" type="button" data-finish-competition="${competition.id}" ${complete ? "" : "disabled"} title="${complete ? "Encerrar temporada" : escapeText(competition.completionIssues.join("; "))}">Encerrar temporada</button>`}
             ${competition.canDelete
               ? `<button class="delete-button" type="button" data-delete-competition="${competition.id}">Excluir campeonato</button>`
@@ -3999,9 +4002,10 @@ function renderAdmin() {
     ? `<p class="admin-scoring-note">Inscrição única de ${formatCurrency(selected.prizeCents)} por participante para toda a temporada. Não há cobrança por rodada.</p>`
     : `<label>Participação por pessoa (R$)<input name="prize" type="number" min="0" max="1000000" step="0.01" required value="${currency(selected.prizeCents)}"></label>
         <p class="admin-scoring-note">${selected.competitionId ? "Comissão do administrador: 15% do total arrecadado na temporada, calculada uma única vez ao encerrar todas as rodadas." : "Comissão do administrador: 10% do arrecadado nesta rodada semanal."}</p>`}
-        <label>Status<select name="status"><option value="active" ${selected.status === "active" ? "selected" : ""}>Em andamento</option><option value="finished" ${selected.status === "finished" ? "selected" : ""}>Encerrada</option></select></label>
-        <button class="save-button" type="submit">Salvar rodada</button>
-        <button class="delete-button" type="button" data-delete-round="${selected.id}">Excluir rodada</button>
+        ${selected.settlementLocked ? '<p class="competition-finished-label">Bolão liquidado. Resultados e pagamentos protegidos.</p>' : ""}
+        <label>Status<select name="status" ${selected.settlementLocked ? "disabled" : ""}><option value="active" ${selected.status === "active" ? "selected" : ""}>Em andamento</option><option value="finished" ${selected.status === "finished" ? "selected" : ""}>Encerrada</option></select></label>
+        <button class="save-button" type="submit" ${selected.settlementLocked ? "disabled" : ""}>Salvar rodada</button>
+        <button class="delete-button" type="button" data-delete-round="${selected.id}" ${selected.settlementLocked ? "disabled" : ""}>Excluir rodada</button>
       </form>` : `<p class="empty-note">${rounds.length ? "Nenhuma rodada cadastrada nesta modalidade." : "Crie sua primeira rodada nesta temporada para começar a organizar o bolão."}</p>`}
     </section>`;
   const roundList = selected ? `
@@ -4014,7 +4018,7 @@ function renderAdmin() {
         <label>Data e horário<input name="startsAt" type="datetime-local" required></label>
         <label>Torneio<select name="tournamentId" required>${tournamentOptions(null, true)}</select></label>
         <label>ID da API-Football<input name="sofascoreId" type="text" placeholder="ID da partida na API-Football"></label>
-        <button class="save-button" type="submit" ${!tournaments.length ? "disabled" : ""}>Adicionar partida</button>
+        <button class="save-button" type="submit" ${!tournaments.length || selected.settlementLocked ? "disabled" : ""}>Adicionar partida</button>
       </form>
       <div class="admin-match-list">${selected.matches.length ? selected.matches.map((match) => `
         <form class="admin-match-row" data-match-form="${match.id}">
@@ -4034,8 +4038,8 @@ function renderAdmin() {
             <label>Torneio<select name="tournamentId">${tournamentOptions(match.tournamentId)}</select></label>
             <label>ID da API-Football<input name="sofascoreId" type="text" value="${match.sofascoreId || ""}" placeholder="ID da partida na API-Football"></label>
             <label class="match-cancel-toggle"><input name="cancelled" type="checkbox" ${match.cancelled ? "checked" : ""}> Anular partida · excluir da pontuação</label>
-            <button class="save-button" type="submit">Salvar</button>
-            <button class="delete-button" type="button" data-delete-match="${match.id}" aria-label="Excluir partida">Excluir</button>
+            <button class="save-button" type="submit" ${selected.settlementLocked ? "disabled" : ""}>Salvar</button>
+            <button class="delete-button" type="button" data-delete-match="${match.id}" aria-label="Excluir partida" ${selected.settlementLocked ? "disabled" : ""}>Excluir</button>
           </div>
         </form>`).join("") : `<p class="empty-note">Esta rodada ainda não tem partidas.</p>`}</div>
     </section>
@@ -4101,7 +4105,7 @@ function renderAdmin() {
       <div class="stat-card"><span>Contas cadastradas (total)</span><strong>${members.length}</strong></div>
       <div class="stat-card"><span>Partidas na rodada</span><strong>${selected ? selected.matches.length : 0}</strong></div>
       <div class="stat-card"><span>${selected?.competitionId ? "Arrecadado na temporada" : "Arrecadado nesta rodada"}</span><strong>${formatCurrency(selected?.competitionId ? selected.competitionGrossCents || 0 : selected?.totalCollectedCents || 0)}</strong></div>
-      <div class="stat-card"><span>Minha comissão na temporada</span><strong>${formatCurrency(finances.adminFeesCents)}</strong></div>
+      <div class="stat-card"><span>Comissão calculada na temporada</span><strong>${formatCurrency(finances.adminFeesCents)}</strong></div>
       <div class="stat-card"><span>Prêmios pendentes</span><strong>${formatCurrency(pendingPrizeCents)}</strong></div>
       <div class="stat-card"><span>Prêmios já pagos</span><strong>${formatCurrency(finances.paidOutCents)}</strong></div>
     </div>
@@ -4965,6 +4969,19 @@ async function refreshAdmin(successMessage, created = null) {
   }
 }
 
+async function refreshAdminSettlement(result, fallback) {
+  if (!result?.settlement) return refreshAdmin(fallback);
+  const message = `Bolão liquidado. Prêmios: ${formatCurrency(result.settlement.prizeCents)} · Comissão: ${formatCurrency(result.settlement.commissionCents)}.`;
+  try {
+    state.walletData = await api("/api/wallet");
+    if (state.data) state.data.walletBalanceCents = Number(state.walletData.balanceCents || 0);
+  } catch (_) {
+    // The credit has already committed; a temporary refresh failure does not undo it.
+    state.walletNeedsRefresh = true;
+  }
+  await refreshAdmin(message);
+}
+
 function bindAdminEvents() {
   app.querySelector("[data-admin-season]")?.addEventListener("change", async event => {
     const season = event.currentTarget.value;
@@ -5199,15 +5216,17 @@ function bindAdminEvents() {
     const competition = (state.adminData.competitions || []).find(
       (item) => item.id === Number(button.dataset.finishCompetition),
     );
-    if (!competition || !window.confirm(`Encerrar ${competition.name} ${competition.season}? A classificação geral será finalizada e os prêmios serão calculados.`)) return;
+    if (!competition || !window.confirm(`Encerrar ${competition.name} ${competition.season}? Confira os resultados oficiais. Ao confirmar, os prêmios e a comissão serão creditados nas carteiras de forma definitiva.`)) return;
+    button.disabled = true;
     try {
-      await api(`/api/admin/competitions/${competition.id}`, {
+      const result = await api(`/api/admin/competitions/${competition.id}`, {
         method: "PUT",
         body: JSON.stringify({ status: "finished" }),
       });
-      await refreshAdmin("Temporada encerrada; premiação final calculada.");
+      await refreshAdminSettlement(result, "Temporada encerrada.");
     } catch (error) {
       toast(error.message, true);
+      button.disabled = false;
     }
   }));
   app.querySelectorAll("[data-delete-competition]").forEach((button) => button.addEventListener("click", async () => {
@@ -5336,8 +5355,15 @@ function bindAdminEvents() {
     const selectedRound = state.adminData.rounds.find(
       (round) => round.id === state.selectedAdminRound,
     );
+    if (!selectedRound || selectedRound.settlementLocked) return;
+    const closing = selectedRound.status === "active" && values.status === "finished";
+    if (closing && !window.confirm(selectedRound.competitionId
+      ? "Encerrar esta rodada? A premiação da temporada será distribuída somente ao encerrar o campeonato completo."
+      : "Encerrar definitivamente este bolão? Confira os resultados oficiais. Os prêmios e a comissão serão creditados nas carteiras.")) return;
+    const button = event.currentTarget.querySelector('button[type="submit"]');
+    if (button) button.disabled = true;
     try {
-      await api(`/api/admin/rounds/${state.selectedAdminRound}`, {
+      const result = await api(`/api/admin/rounds/${state.selectedAdminRound}`, {
         method: "PUT",
         body: JSON.stringify({
           name: values.name,
@@ -5348,9 +5374,11 @@ function bindAdminEvents() {
           status: values.status,
         }),
       });
-      await refreshAdmin("Rodada atualizada.");
+      await refreshAdminSettlement(result, closing ? "Rodada encerrada." : "Rodada atualizada.");
     } catch (error) {
       toast(error.message, true);
+    } finally {
+      if (button?.isConnected) button.disabled = false;
     }
   });
 

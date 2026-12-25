@@ -868,6 +868,290 @@ def lock_pool(db: Any, round_id: int | None = None, competition_id: int | None =
         db.execute("BEGIN IMMEDIATE")
 
 
+class SettlementError(ValueError):
+    """A financially ambiguous closure must roll back, never issue partial credit."""
+
+
+def install_settlement_guards(db: Any) -> None:
+    # One immutable receipt per weekly pool or whole season. No historical backfill.
+    db.execute("""CREATE TABLE IF NOT EXISTS pool_settlements (
+        round_id BIGINT PRIMARY KEY NOT NULL REFERENCES rounds(id) ON DELETE RESTRICT,
+        competition_id BIGINT UNIQUE REFERENCES competitions(id) ON DELETE RESTRICT,
+        admin_id BIGINT NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+        gross_cents BIGINT NOT NULL CHECK(gross_cents >= 0),
+        commission_cents BIGINT NOT NULL CHECK(commission_cents >= 0),
+        prize_cents BIGINT NOT NULL CHECK(prize_cents >= 0),
+        eligible_ids TEXT NOT NULL,
+        settled_at TEXT NOT NULL,
+        CHECK(gross_cents = commission_cents + prize_cents)
+    )""")
+
+    # Protect settled financial and scoring inputs even for ordinary direct SQL.
+    # The database owner can still disable triggers; keep DB credentials private.
+    def round_guard(alias, field):
+        return f"""EXISTS (SELECT 1 FROM pool_settlements s JOIN rounds r ON r.id={alias}.{field}
+                    WHERE s.round_id=r.id OR s.competition_id=r.competition_id)"""
+    def competition_guard(alias, field):
+        return f"EXISTS (SELECT 1 FROM pool_settlements s WHERE s.competition_id={alias}.{field})"
+    def ledger_guard(alias):
+        ref = f"{alias}.reference_key"
+        def has_prefix(prefix):
+            # No literal % markers in SQL sent via psycopg's parameter adapter.
+            return f"substr({ref},1,length({prefix}))=({prefix})"
+        return f"""EXISTS (SELECT 1 FROM pool_settlements s WHERE
+            {ref}='commission:round:'||s.round_id
+            OR {ref}='commission:competition:'||s.competition_id
+            OR {has_prefix("'prize:'||s.round_id||':'")}
+            OR (s.competition_id IS NULL AND {has_prefix("'entry:round:'||s.round_id||':'")})
+            OR {has_prefix("'entry:competition:'||s.competition_id||':'")})"""
+    def changed(columns):
+        return "(" + " OR ".join(f"OLD.{c} IS DISTINCT FROM NEW.{c}" for c in columns.split()) + ")"
+    restrictions = [
+        ("pool_settlements", "UPDATE", "TRUE"),
+        ("pool_settlements", "DELETE", "TRUE"),
+        ("admin_audit_log", "UPDATE", "OLD.action='pool_settled' OR NEW.action='pool_settled'"),
+        ("admin_audit_log", "DELETE", "OLD.action='pool_settled'"),
+        ("rounds", "UPDATE", f"({round_guard('OLD','id')} OR {competition_guard('NEW','competition_id')}) AND " +
+         changed("id status prize_cents scoring_version competition_id competition_round_number admin_fee_percent payout_percentages")),
+        ("rounds", "INSERT", competition_guard("NEW","competition_id")),
+        ("rounds", "DELETE", round_guard("OLD","id")),
+        ("competitions", "UPDATE", competition_guard("OLD","id") + " AND " +
+         changed("id status round_count prize_pool_cents entry_fee_cents payout_percentages")),
+        ("competitions", "DELETE", competition_guard("OLD","id")),
+        ("matches", "UPDATE", f"({round_guard('OLD','round_id')} OR {round_guard('NEW','round_id')}) AND " +
+         changed("id round_id starts_at home_result away_result cancelled is_final")),
+    ]
+    for table, guard in [
+        ("matches", lambda a: round_guard(a,"round_id")),
+        ("picks", lambda a: f"EXISTS (SELECT 1 FROM matches mm JOIN rounds r ON r.id=mm.round_id JOIN pool_settlements s ON s.round_id=r.id OR s.competition_id=r.competition_id WHERE mm.id={a}.match_id)"),
+        ("round_boosters", lambda a: round_guard(a,"round_id")),
+        ("payments", lambda a: round_guard(a,"round_id")),
+        ("competition_participants", lambda a: competition_guard(a,"competition_id")),
+        ("prize_payouts", lambda a: round_guard(a,"round_id")),
+        ("wallet_transactions", ledger_guard),
+    ]:
+        restrictions.extend([(table, "INSERT", guard("NEW")), (table, "DELETE", guard("OLD"))])
+        if table != "matches":
+            if table == "payments":
+                condition = changed("round_id user_id paid paid_at")
+            elif table == "competition_participants":
+                condition = changed("competition_id user_id paid paid_at")
+            else:
+                condition = "TRUE"
+            restrictions.append((table, "UPDATE", f"({guard('OLD')} OR {guard('NEW')}) AND {condition}"))
+    postgres = isinstance(db, PostgresConnection)
+    if postgres:
+        # Direct SQL writers must also serialize with the application's pool lock.
+        # This closes the interval between reading a final result and committing
+        # its settlement receipt. SQLite already serializes writers.
+        db.execute("""CREATE OR REPLACE FUNCTION fs_lock_settlement_scope(rid BIGINT, cid BIGINT)
+            RETURNS void LANGUAGE plpgsql AS $$
+            BEGIN
+              IF cid IS NULL AND rid IS NOT NULL THEN
+                SELECT competition_id INTO cid FROM rounds WHERE id=rid;
+              END IF;
+              IF cid IS NOT NULL THEN
+                PERFORM pg_advisory_xact_lock(hashtextextended('futscores:competition:'||cid,0));
+              ELSIF rid IS NOT NULL THEN
+                PERFORM pg_advisory_xact_lock(hashtextextended('futscores:round:'||rid,0));
+              END IF;
+            END; $$""")
+        db.execute("""CREATE OR REPLACE FUNCTION fs_lock_settlement_reference(ref TEXT)
+            RETURNS void LANGUAGE plpgsql AS $$
+            DECLARE rid BIGINT; cid BIGINT;
+            BEGIN
+              IF ref ~ '^entry:round:[0-9]{1,18}:' OR ref ~ '^commission:round:[0-9]{1,18}$' THEN
+                rid := split_part(ref,':',3)::BIGINT;
+              ELSIF ref ~ '^entry:competition:[0-9]{1,18}:' OR ref ~ '^commission:competition:[0-9]{1,18}$' THEN
+                cid := split_part(ref,':',3)::BIGINT;
+              ELSIF ref ~ '^prize:[0-9]{1,18}:' THEN
+                rid := split_part(ref,':',2)::BIGINT;
+              END IF;
+              PERFORM fs_lock_settlement_scope(rid,cid);
+            END; $$""")
+
+    def lock_statement(table, alias):
+        if table == "rounds":
+            return f"PERFORM fs_lock_settlement_scope({alias}.id,{alias}.competition_id);"
+        if table == "competitions":
+            return f"PERFORM fs_lock_settlement_scope(NULL,{alias}.id);"
+        if table == "competition_participants":
+            return f"PERFORM fs_lock_settlement_scope(NULL,{alias}.competition_id);"
+        if table in ("matches","payments","prize_payouts","round_boosters"):
+            return f"PERFORM fs_lock_settlement_scope({alias}.round_id,NULL);"
+        if table == "picks":
+            return f"PERFORM fs_lock_settlement_scope((SELECT round_id FROM matches WHERE id={alias}.match_id),NULL);"
+        if table == "wallet_transactions":
+            return f"PERFORM fs_lock_settlement_reference({alias}.reference_key);"
+        return ""
+
+    for table, event, condition in restrictions:
+        name = f"fs_settled_{table}_{event.lower()}"
+        if postgres:
+            # PostgreSQL's || operator requires a text operand; the literals above
+            # supply that operand. Each trigger only refers to the valid row images.
+            ret = "OLD" if event == "DELETE" else "NEW"
+            locks = " ".join(lock_statement(table,a) for a in
+                             (("OLD","NEW") if event == "UPDATE" else (ret,)))
+            db.execute(f"""CREATE OR REPLACE FUNCTION {name}() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN {locks} IF {condition} THEN
+                    RAISE EXCEPTION 'FUTSCORES_SETTLEMENT_LOCKED' USING ERRCODE='23514';
+                END IF; RETURN {ret}; END; $$""")
+            db.execute(f"DROP TRIGGER IF EXISTS {name} ON {table}")
+            db.execute(f"CREATE TRIGGER {name} BEFORE {event} ON {table} FOR EACH ROW EXECUTE FUNCTION {name}()")
+        else:
+            db.execute(f"""CREATE TRIGGER IF NOT EXISTS {name} BEFORE {event} ON {table}
+                WHEN {condition} BEGIN SELECT RAISE(ABORT,'FUTSCORES_SETTLEMENT_LOCKED'); END""")
+
+
+def get_pool_settlement(db: Any, round_id: int | None = None, competition_id: int | None = None) -> Any:
+    if competition_id is not None:
+        return db.execute("SELECT * FROM pool_settlements WHERE competition_id=?", (competition_id,)).fetchone()
+    return db.execute("""SELECT s.* FROM pool_settlements s JOIN rounds r ON r.id=?
+        WHERE s.round_id=r.id OR s.competition_id=r.competition_id""", (round_id,)).fetchone()
+
+
+def apply_settled_weekly_payouts(db: Any, round_id: int, standings: list) -> None:
+    settled = get_pool_settlement(db, round_id=round_id)
+    if not settled:
+        return
+    amounts = {r["user_id"]: int(r["amount_cents"]) for r in db.execute(
+        "SELECT user_id,amount_cents FROM prize_payouts WHERE round_id=?", (round_id,))}
+    for entry in standings:
+        entry["payoutCents"] = amounts.get(entry["id"], 0)
+
+
+def settlement_info(row: Any) -> dict[str, object] | None:
+    if row is None:
+        return None
+    return {"settledAt": row["settled_at"], "grossCents": int(row["gross_cents"]),
+            "commissionCents": int(row["commission_cents"]), "prizeCents": int(row["prize_cents"])}
+
+
+def require_pool_results(db: Any, round_id: int, competition_id: int | None = None) -> None:
+    where, value = ("r.competition_id=?", competition_id) if competition_id is not None else ("r.id=?", round_id)
+    matches = db.execute(f"""SELECT m.starts_at,m.home_result,m.away_result
+            FROM matches m JOIN rounds r ON r.id=m.round_id
+            WHERE {where} AND m.cancelled=FALSE""", (value,)).fetchall()
+    if not matches:
+        raise SettlementError("Não é possível liquidar um bolão sem partidas válidas.")
+    if any(not match_has_started(m["starts_at"]) or m["home_result"] is None or m["away_result"] is None for m in matches):
+        raise SettlementError("Confira todos os resultados oficiais antes de encerrar e distribuir os valores.")
+
+
+def archive_unfunded_other_weeklies(db: Any, except_round_id: int | None = None) -> None:
+    # Serialize weekly activation/creation and lock each affected pool before checking it.
+    if isinstance(db, PostgresConnection):
+        db.execute("SELECT pg_advisory_xact_lock(hashtextextended('futscores:weekly-catalog',0))").fetchone()
+    elif not db.in_transaction:
+        db.execute("BEGIN IMMEDIATE")
+    for r in db.execute("SELECT id,name FROM rounds WHERE status='active' AND competition_id IS NULL ORDER BY id").fetchall():
+        rid = r["id"]
+        if rid == except_round_id:
+            continue
+        lock_pool(db, round_id=rid)
+        current = db.execute("SELECT status FROM rounds WHERE id=?", (rid,)).fetchone()
+        if not current or current["status"] != "active":
+            continue
+        if db.execute("SELECT 1 FROM payments WHERE round_id=? AND paid=1 LIMIT 1", (rid,)).fetchone() or db.execute(
+            "SELECT 1 FROM wallet_transactions WHERE kind='entry' AND reference_key LIKE ? LIMIT 1", (f"entry:round:{rid}:%",)
+        ).fetchone():
+            # Keep paid pools visible until their administrator explicitly closes them.
+            continue
+        db.execute("UPDATE rounds SET status='finished' WHERE id=? AND status='active'", (rid,))
+
+
+def settle_pool(db: Any, round_id: int, competition_id: int | None, actor: tuple[int, str]) -> tuple[dict[str, object], list[int]]:
+    """Call only in the explicit close transaction, after acquiring the pool lock.
+    Any exception aborts closure, credits, receipt and audit together."""
+    existing = get_pool_settlement(db, round_id, competition_id)
+    if existing:
+        return settlement_info(existing), []
+    rr = db.execute("SELECT * FROM rounds WHERE id=?", (round_id,)).fetchone()
+    if rr is None or rr["status"] != "finished":
+        raise SettlementError("A rodada precisa estar encerrada para liquidar.")
+    require_pool_results(db, round_id, competition_id)
+    if competition_id is not None:
+        comp = db.execute("SELECT * FROM competitions WHERE id=?", (competition_id,)).fetchone()
+        fee = int(comp["entry_fee_cents"])
+        prefix = f"entry:competition:{competition_id}:"
+        scope = f"competition:{competition_id}"
+        pay_table, pay_column, pay_id = "competition_participants", "competition_id", competition_id
+    else:
+        fee = int(rr["prize_cents"])
+        prefix = f"entry:round:{round_id}:"
+        scope = f"round:{round_id}"
+        pay_table, pay_column, pay_id = "payments", "round_id", round_id
+    # Stable ordering also avoids deadlocks between simultaneous pool settlements.
+    pay_ids = {int(r["user_id"]) for r in db.execute(
+        f"SELECT user_id FROM {pay_table} WHERE {pay_column}=? AND paid=1", (pay_id,)
+    )}
+    for uid in sorted(pay_ids):
+        if isinstance(db, PostgresConnection):
+            db.execute("SELECT id FROM users WHERE id=? FOR NO KEY UPDATE", (uid,)).fetchone()
+        else:
+            lock_wallet(db, uid)
+    eligible_ids = eligible_round_user_ids(db, round_id)
+    # Reconcile actual debited fees, not a client-supplied total or old paid flag.
+    expected = {f"{prefix}{uid}": (uid, -fee) for uid in eligible_ids if fee > 0}
+    actual = {r["reference_key"]: (int(r["user_id"]), int(r["amount_cents"]), r["kind"])
+        for r in db.execute("SELECT user_id,amount_cents,kind,reference_key FROM wallet_transactions WHERE reference_key LIKE ?", (prefix + "%",))}
+    if actual != {key: (uid, amount, "entry") for key, (uid, amount) in expected.items()}:
+        raise SettlementError("Inscrições e débitos da carteira não conferem. Nenhum valor foi distribuído; revise os pagamentos antes de encerrar.")
+    if db.execute("""SELECT 1 FROM prize_payouts p JOIN rounds r ON r.id=p.round_id
+        WHERE r.id=? OR r.competition_id=? LIMIT 1""", (round_id, competition_id)).fetchone() or db.execute(
+        "SELECT 1 FROM wallet_transactions WHERE reference_key LIKE ? OR reference_key=? LIMIT 1",
+        (f"prize:{round_id}:%", f"commission:{scope}")).fetchone():
+        raise SettlementError("Existem pagamentos anteriores neste bolão. Confira o histórico antes de liquidar para evitar duplicidade.")
+    summary = make_finished_round_summary(db, rr, actor[0], redistribute_vacant=True)
+    if summary is None:
+        raise SettlementError("Não foi possível apurar a classificação final. Revise os resultados.")
+    gross, commission, net = (int(summary[key]) for key in ("grossPoolCents","adminFeeCents","poolCents"))
+    winners = summary["winners"]
+    total = sum(int(w["payoutCents"]) for w in winners)
+    if gross != len(eligible_ids)*fee or commission < 0 or net < 0 or gross != commission+net:
+        raise SettlementError("A arrecadação e a classificação não conferem com os débitos. Revise as inscrições.")
+    if total != net:
+        raise SettlementError("Não há palpiteiro elegível para distribuir todo o prêmio. Confira a classificação antes de encerrar; nenhum saldo foi movimentado.")
+    if any(int(w["id"]) not in eligible_ids or int(w["payoutCents"]) <= 0 for w in winners):
+        raise SettlementError("A classificação contém uma premiação inválida.")
+    paid_at = datetime.now(timezone.utc).isoformat()
+    title = f"{comp['name']} {comp['season']}" if competition_id is not None else rr["name"]
+    for winner in winners:
+        uid, amount = int(winner["id"]), int(winner["payoutCents"])
+        db.execute("INSERT INTO prize_payouts(round_id,user_id,amount_cents,paid_at) VALUES (?,?,?,?)",
+                   (round_id,uid,amount,paid_at))
+        db.execute("""INSERT INTO wallet_transactions(user_id,amount_cents,kind,description,reference_key,created_by)
+            VALUES (?,?,'prize',?,?,?)""", (uid,amount,f"Premiação do bolão {title}",f"prize:{round_id}:{uid}",actor[0]))
+    if commission:
+        # Keep the existing ledger enum compatible (adjustment); unique scope
+        # reference and description distinguish the administrator commission.
+        db.execute("""INSERT INTO wallet_transactions(user_id,amount_cents,kind,description,reference_key,created_by)
+            VALUES (?,?,'adjustment',?,?,?)""",
+            (actor[0],commission,f"Comissão do bolão {title}",f"commission:{scope}",actor[0]))
+    db.execute("""INSERT INTO pool_settlements(round_id,competition_id,admin_id,gross_cents,commission_cents,prize_cents,eligible_ids,settled_at)
+        VALUES (?,?,?,?,?,?,?,?)""",
+        (round_id,competition_id,actor[0],gross,commission,net,json.dumps(sorted(eligible_ids)),paid_at))
+    record_admin_audit(db, actor[0], actor[1], "pool_settled", "competition" if competition_id is not None else "round",
+                       competition_id if competition_id is not None else round_id,
+                       {"grossCents":gross,"commissionCents":commission,"prizeCents":net,
+                        "roundId":round_id,"winners":[{"userId":w["id"],"amountCents":w["payoutCents"]} for w in winners]})
+    return settlement_info(get_pool_settlement(db, round_id, competition_id)), [int(w["id"]) for w in winners]
+
+
+def notify_settlement_winners(winners: list[int]) -> None:
+    # Existing player_wallet notification is supported by installed workers.
+    # Parallel per-account calls keep provider latency outside the transaction.
+    if not winners:
+        return
+    from concurrent.futures import ThreadPoolExecutor
+    try:
+        with ThreadPoolExecutor(max_workers=min(len(winners), 10)) as pool:
+            list(pool.map(lambda uid: send_push("player_wallet", uid), winners))
+    except Exception as exc:
+        print(f"FUTSCORES settlement push error={type(exc).__name__}", flush=True)
+
+
 def parse_withdrawal_amount(value: object) -> int | None:
     # Unlike a display rounding operation, a withdrawal must be exact in cents.
     if isinstance(value, bool) or not isinstance(value, (str, int, float)):
@@ -921,10 +1205,14 @@ def wallet_activity(db: Any, user_id: int) -> list[dict[str, object]]:
         label = {"processing": "em processamento", "approved": "confirmado como pago", "rejected": "recusado; valor liberado"}[row["status"]]
         events.append({"id": f"withdrawal:{row['id']}:{row['status']}", "createdAt": row["reviewed_at"] or row["claimed_at"], "message": f"Saque #{row['id']} {label}."})
     for row in db.execute(
-        "SELECT id, created_at FROM wallet_transactions WHERE user_id = ? AND kind = 'prize' "
-        "ORDER BY id DESC LIMIT 20", (user_id,),
+        "SELECT id,created_at,kind FROM wallet_transactions WHERE user_id=? AND (kind='prize' OR reference_key LIKE ?) "
+        "ORDER BY id DESC LIMIT 20", (user_id, "commission:%"),
     ):
-        events.append({"id": f"prize:{row['id']}", "createdAt": row["created_at"], "message": "Premiação creditada na sua carteira."})
+        prize = row["kind"] == "prize"
+        events.append({
+            "id": f"{'prize' if prize else 'commission'}:{row['id']}", "createdAt": row["created_at"],
+            "message": "Premiação creditada na sua carteira." if prize else "Comissão do bolão creditada na sua carteira.",
+        })
     # Normalize legacy SQLite timestamps and PostgreSQL ISO timestamps for ordering.
     def activity_time(event: dict[str, object]) -> float:
         try:
@@ -1468,6 +1756,9 @@ def init_database() -> None:
         if not db.execute("SELECT 1 FROM futscores_schema_migrations WHERE version='integrity_guards_v1'").fetchone():
             install_integrity_guards(db)
             db.execute("INSERT INTO futscores_schema_migrations(version) VALUES ('integrity_guards_v1') ON CONFLICT(version) DO NOTHING")
+        if not db.execute("SELECT 1 FROM futscores_schema_migrations WHERE version='pool_settlements_v1'").fetchone():
+            install_settlement_guards(db)
+            db.execute("INSERT INTO futscores_schema_migrations(version) VALUES ('pool_settlements_v1') ON CONFLICT(version) DO NOTHING")
         db.execute("DELETE FROM sessions WHERE expires_at <= ?", (int(time.time()),))
 
 
@@ -1890,6 +2181,9 @@ def eligible_competition_user_ids(
     db: sqlite3.Connection,
     competition_id: int,
 ) -> set[int]:
+    settled = get_pool_settlement(db, competition_id=competition_id)
+    if settled:
+        return set(json.loads(settled["eligible_ids"]))
     deadline = competition_entry_deadline(db, competition_id)
     return {
         row["user_id"]
@@ -1953,6 +2247,9 @@ def eligible_round_user_ids(
     ).fetchone()
     if round_row and round_row["competition_id"] is not None:
         return eligible_competition_user_ids(db, round_row["competition_id"])
+    settled = get_pool_settlement(db, round_id=round_id)
+    if settled:
+        return set(json.loads(settled["eligible_ids"]))
     if deadline is None:
         deadline = round_payment_deadline(db, round_id)
     return {
@@ -2112,6 +2409,7 @@ def make_round_standings(
     )
     if score_details is None:
         score_details = calculate_round_score_details(db, round_id, deadline=deadline)
+    eligible = eligible_round_user_ids(db, round_id, deadline)
     members = db.execute(
         (
             """
@@ -2119,7 +2417,7 @@ def make_round_standings(
             FROM users u
             LEFT JOIN competition_participants cp
               ON cp.user_id = u.id AND cp.competition_id = ?
-            WHERE u.role = 'player' AND u.is_blocked = 0
+            WHERE u.role = 'player'
             ORDER BY u.name COLLATE NOCASE, u.id
             """
             if competition_id is not None
@@ -2127,7 +2425,7 @@ def make_round_standings(
             SELECT u.*, p.paid, p.paid_at
             FROM users u
             LEFT JOIN payments p ON p.user_id = u.id AND p.round_id = ?
-            WHERE u.role = 'player' AND u.is_blocked = 0
+            WHERE u.role = 'player'
             ORDER BY u.name COLLATE NOCASE, u.id
             """
         ),
@@ -2147,11 +2445,7 @@ def make_round_standings(
     }
     standings = []
     for member in members:
-        if not payment_is_eligible(
-            bool(member["paid"]),
-            member["paid_at"],
-            deadline,
-        ) or not pick_counts.get(member["id"], 0):
+        if member["id"] not in eligible or not pick_counts.get(member["id"], 0):
             continue
         member_scores = [
             match_scores[member["id"]]
@@ -2274,11 +2568,18 @@ def allocate_position_payouts(
     standings: list[dict[str, object]],
     pool_cents: int,
     percentages: list[int],
+    *,
+    redistribute_vacant: bool = False,
 ) -> list[dict[str, object]]:
+    # Preserve the configured place weights. If fewer valid predictors than
+    # prize positions exist, normalize only the occupied places to 100%.
+    # With ties, occupied places are combined exactly as in the original rule.
+    occupied = percentages[:len(standings)] if redistribute_vacant and standings else percentages
+    denominator = sum(occupied) if redistribute_vacant and standings else 100
     payouts_by_place = [
-        pool_cents * percent // 100 for percent in percentages
+        pool_cents * percent // denominator for percent in occupied
     ]
-    if payouts_by_place and sum(percentages) == 100:
+    if payouts_by_place and (redistribute_vacant and standings or sum(percentages) == 100):
         payouts_by_place[0] += pool_cents - sum(payouts_by_place)
 
     ordered = sorted(
@@ -2310,6 +2611,7 @@ def make_competition_standings(
     *,
     user_id: int | None = None,
     user_round_points: dict[int, int] | None = None,
+    redistribute_vacant: bool = False,
 ) -> list[dict[str, object]]:
     totals: dict[int, dict[str, object]] = {}
     rounds = db.execute(
@@ -2369,10 +2671,18 @@ def make_competition_standings(
             rank = position
             previous_tiebreak = tiebreak
         entry["rank"] = rank
+    settled = get_pool_settlement(db, competition_id=competition["id"])
+    if settled:
+        amounts = {r["user_id"]: int(r["amount_cents"]) for r in db.execute(
+            "SELECT user_id,amount_cents FROM prize_payouts WHERE round_id=?", (settled["round_id"],))}
+        for entry in standings:
+            entry["payoutCents"] = amounts.get(entry["id"], 0)
+        return standings
     return allocate_position_payouts(
         standings,
         competition_financials(db, competition)["prizePoolCents"],
         competition_payout_percentages(competition),
+        redistribute_vacant=redistribute_vacant or competition["status"] == "active",
     )
 
 
@@ -2409,6 +2719,8 @@ def make_finished_round_summary(
     db: sqlite3.Connection,
     round_row: sqlite3.Row | None,
     user_id: int,
+    *,
+    redistribute_vacant: bool = False,
 ) -> dict[str, object] | None:
     if round_row is None:
         return None
@@ -2484,12 +2796,14 @@ def make_finished_round_summary(
         if competition
         else round_payment_deadline(db, round_row["id"])
     )
+    settled = get_pool_settlement(db, round_id=round_row["id"])
+    frozen_ids = set(json.loads(settled["eligible_ids"])) if settled else None
     if competition:
         player_rows = db.execute(
             """
-            SELECT u.id, u.name, cp.paid, cp.paid_at FROM users u
+            SELECT u.id, u.name, u.is_blocked, cp.paid, cp.paid_at FROM users u
             JOIN competition_participants cp ON cp.user_id = u.id
-            WHERE cp.competition_id = ? AND u.role = 'player' AND u.is_blocked = 0
+            WHERE cp.competition_id = ? AND u.role = 'player' 
             ORDER BY u.name COLLATE NOCASE, u.id
             """,
             (competition["id"],),
@@ -2497,9 +2811,9 @@ def make_finished_round_summary(
     else:
         player_rows = db.execute(
             """
-            SELECT u.id, u.name, p.paid, p.paid_at FROM users u
+            SELECT u.id, u.name, u.is_blocked, p.paid, p.paid_at FROM users u
             JOIN payments p ON p.user_id = u.id AND p.round_id = ?
-            WHERE u.role = 'player' AND u.is_blocked = 0
+            WHERE u.role = 'player' 
             ORDER BY u.name COLLATE NOCASE, u.id
             """,
             (round_row["id"],),
@@ -2507,7 +2821,8 @@ def make_finished_round_summary(
     players = [
         player
         for player in player_rows
-        if payment_is_eligible(bool(player["paid"]), player["paid_at"], deadline)
+        if (player["id"] in frozen_ids if frozen_ids is not None else
+            not player["is_blocked"] and payment_is_eligible(bool(player["paid"]), player["paid_at"], deadline))
     ]
     picks_by_user: dict[int, dict[int, tuple[int, int]]] = {
         player["id"]: {} for player in players
@@ -2518,7 +2833,7 @@ def make_finished_round_summary(
         FROM picks p
         JOIN matches m ON m.id = p.match_id
         JOIN users u ON u.id = p.user_id
-        WHERE m.round_id = ? AND u.role = 'player' AND u.is_blocked = 0
+        WHERE m.round_id = ? AND u.role = 'player' 
         """,
         (round_row["id"],),
     ):
@@ -2588,7 +2903,7 @@ def make_finished_round_summary(
         db, round_row["id"], score_details
     )
     if competition:
-        final_standings = make_competition_standings(db, competition)
+        final_standings = make_competition_standings(db, competition, redistribute_vacant=redistribute_vacant)
         player_scores = [
             {
                 "id": entry["id"],
@@ -2619,7 +2934,12 @@ def make_finished_round_summary(
         except (json.JSONDecodeError, TypeError):
             percentages = None
         percentages = percentages or [100]
-        allocate_position_payouts(final_standings, pool_cents, percentages)
+        allocate_position_payouts(final_standings, pool_cents, percentages, redistribute_vacant=redistribute_vacant)
+        if settled:
+            amounts = {r["user_id"]: int(r["amount_cents"]) for r in db.execute(
+                "SELECT user_id,amount_cents FROM prize_payouts WHERE round_id=?", (round_row["id"],))}
+            for entry in final_standings:
+                entry["payoutCents"] = amounts.get(entry["id"], 0)
         winners = [
             {
                 **entry,
@@ -2716,6 +3036,7 @@ def make_finished_round_summary(
         "scoringVersion": scoring_version,
         "finalMatchId": final_match_id,
         "poolCents": pool_cents,
+        "settlement": settlement_info(settled),
         "grossPoolCents": gross_pool_cents,
         "adminFeeCents": admin_fee_cents,
         "competitionId": competition["id"] if competition else None,
@@ -3156,6 +3477,11 @@ def build_history_state(db: Any, user_id: int, season: str | None = None) -> dic
                 history_net_pool,
                 old_percentages or [100],
             )
+            settled_history = get_pool_settlement(db, round_id=old_round["id"])
+            if settled_history:
+                history_gross_pool = int(settled_history["gross_cents"])
+                history_net_pool = int(settled_history["prize_cents"])
+                apply_settled_weekly_payouts(db, old_round["id"], old_standings)
         round_payment = db.execute(
             (
                 "SELECT paid, paid_at FROM competition_participants "
@@ -4104,8 +4430,11 @@ def make_state(
             competition_rounds = []
             competition_round_points = {}
             allocate_position_payouts(
-                standings, net_prize_pool_cents, weekly_percentages
+                standings, net_prize_pool_cents, weekly_percentages,
+                redistribute_vacant=bool(active_round and active_round["status"] == "active"),
             )
+            if active_round:
+                apply_settled_weekly_payouts(db, active_round["id"], standings)
 
         history_data = build_history_state(db, user_id) if include_history else {
             "history": [], "summary": {"rounds": 0, "wins": 0, "points": 0, "rank": None, "totalPayoutCents": 0}
@@ -4609,6 +4938,7 @@ def make_admin_state(season: str | None = None, section: str | None = None) -> d
                     (round_row["id"],),
                 )
             }
+            settlement_row = get_pool_settlement(db, round_id=round_row["id"])
             payout_winners = [
                 {
                     "userId": winner["id"],
@@ -4724,6 +5054,8 @@ def make_admin_state(season: str | None = None, section: str | None = None) -> d
                         payout["amount_cents"] for payout in payouts_by_user.values()
                     ),
                     "payoutWinners": payout_winners,
+                    "settlement": settlement_info(settlement_row) if not competition or round_row["competition_round_number"] == competition["round_count"] else None,
+                    "settlementLocked": bool(settlement_row),
                     "paidUserIds": sorted(paid_user_ids),
                     "participants": round_participants,
                     "matches": [
@@ -4842,6 +5174,7 @@ def make_admin_state(season: str | None = None, section: str | None = None) -> d
                     "entryDeadline": deadline,
                     "participants": participant_data,
                     "completionIssues": completion_issues,
+                    "settlement": settlement_info(get_pool_settlement(db, competition_id=competition["id"])),
                     "canDelete": not competition_rounds and not participant_data,
                     "rounds": [
                         {
@@ -5498,6 +5831,7 @@ class FutScoresHandler(BaseHTTPRequestHandler):
             with connect_db() as db:
                 competition = None
                 if competition_id is not None:
+                    lock_pool(db, competition_id=competition_id)
                     competition = db.execute(
                         "SELECT * FROM competitions WHERE id = ?",
                         (competition_id,),
@@ -5540,10 +5874,7 @@ class FutScoresHandler(BaseHTTPRequestHandler):
                 round_prize_cents = 0 if competition else prize_cents
                 round_admin_fee_percent = 0 if competition else ADMIN_FEE_PERCENT
                 if competition_id is None:
-                    db.execute(
-                        "UPDATE rounds SET status = 'finished' "
-                        "WHERE status = 'active' AND competition_id IS NULL"
-                    )
+                    archive_unfunded_other_weeklies(db)
                 cursor = db.execute(
                     """
                     INSERT INTO rounds(
@@ -5606,6 +5937,9 @@ class FutScoresHandler(BaseHTTPRequestHandler):
                 return
             with connect_db() as db:
                 lock_pool(db, round_id=round_id)
+                if get_pool_settlement(db, round_id=round_id):
+                    self._send(HTTPStatus.CONFLICT, {"error": "Bolão liquidado. Não é possível cadastrar novas partidas."})
+                    return
                 if db.execute("SELECT 1 FROM prize_payouts p JOIN rounds pr ON pr.id=p.round_id JOIN rounds r ON r.id=? WHERE pr.id=r.id OR (r.competition_id IS NOT NULL AND pr.competition_id=r.competition_id) LIMIT 1",(round_id,)).fetchone():
                     self._send(HTTPStatus.CONFLICT, {"error":"Reverta as premiações antes de cadastrar outra partida."})
                     return
@@ -5887,6 +6221,12 @@ class FutScoresHandler(BaseHTTPRequestHandler):
                 if user is None:
                     self._send(HTTPStatus.NOT_FOUND, {"error": "Participante não encontrado."})
                     return
+                if get_pool_settlement(db, round_id=round_id):
+                    if paid and db.execute("SELECT 1 FROM prize_payouts WHERE round_id=? AND user_id=?", (round_id,user_id)).fetchone():
+                        self._send(HTTPStatus.OK, {"ok": True, "alreadySettled": True})
+                    else:
+                        self._send(HTTPStatus.CONFLICT, {"error": "Bolão liquidado automaticamente. Os pagamentos não podem ser alterados."})
+                    return
                 lock_wallet(db, user_id)
                 existing = db.execute(
                     "SELECT 1 FROM prize_payouts WHERE round_id = ? AND user_id = ?",
@@ -6085,108 +6425,111 @@ class FutScoresHandler(BaseHTTPRequestHandler):
         if competition_match:
             competition_id = int(competition_match.group(1))
             status = body.get("status")
-            with connect_db() as db:
-                lock_pool(db, competition_id=competition_id)
-                competition = db.execute(
-                    "SELECT * FROM competitions WHERE id = ?",
-                    (competition_id,),
-                ).fetchone()
-                if competition is None:
-                    self._send(HTTPStatus.NOT_FOUND, {"error": "Campeonato não encontrado."})
-                    return
-                if status != "finished":
-                    self._send(
-                        HTTPStatus.BAD_REQUEST,
-                        {"error": "Ação de campeonato inválida."},
+            winners = []
+            receipt = None
+            try:
+                with connect_db() as db:
+                    lock_pool(db, competition_id=competition_id)
+                    competition = db.execute(
+                        "SELECT * FROM competitions WHERE id = ?",
+                        (competition_id,),
+                    ).fetchone()
+                    if competition is None:
+                        self._send(HTTPStatus.NOT_FOUND, {"error": "Campeonato não encontrado."})
+                        return
+                    if status != "finished":
+                        self._send(
+                            HTTPStatus.BAD_REQUEST,
+                            {"error": "Ação de campeonato inválida."},
+                        )
+                        return
+                    if competition["status"] == "finished":
+                        existing = get_pool_settlement(db, competition_id=competition_id)
+                        if existing:
+                            self._send(HTTPStatus.OK, {"ok": True, "alreadySettled": True, "settlement": settlement_info(existing)})
+                            return
+                        self._send(
+                            HTTPStatus.CONFLICT,
+                            {"error": "Esta temporada já foi encerrada."},
+                        )
+                        return
+                    competition_rounds = db.execute(
+                        """
+                        SELECT id, status FROM rounds
+                        WHERE competition_id = ?
+                        ORDER BY competition_round_number, id
+                        """,
+                        (competition_id,),
+                    ).fetchall()
+                    issues = []
+                    if len(competition_rounds) != competition["round_count"]:
+                        issues.append(
+                            f"faltam {competition['round_count'] - len(competition_rounds)} rodada(s)"
+                        )
+                    open_rounds = sum(
+                        row["status"] != "finished" for row in competition_rounds
                     )
-                    return
-                if competition["status"] == "finished":
-                    self._send(
-                        HTTPStatus.CONFLICT,
-                        {"error": "Esta temporada já foi encerrada."},
+                    if open_rounds:
+                        issues.append(f"{open_rounds} rodada(s) ainda não encerrada(s)")
+                    empty_rounds = db.execute(
+                        """
+                        SELECT COUNT(*) FROM rounds r
+                        WHERE r.competition_id = ? AND NOT EXISTS (
+                            SELECT 1 FROM matches m
+                            WHERE m.round_id = r.id AND m.cancelled = FALSE
+                        )
+                        """,
+                        (competition_id,),
+                    ).fetchone()[0]
+                    if empty_rounds:
+                        issues.append(f"{empty_rounds} rodada(s) sem partidas válidas")
+                    incomplete = db.execute(
+                        """
+                        SELECT COUNT(*) FROM matches m
+                        JOIN rounds r ON r.id = m.round_id
+                        WHERE r.competition_id = ? AND m.cancelled = FALSE
+                          AND (m.home_result IS NULL OR m.away_result IS NULL)
+                        """,
+                        (competition_id,),
+                    ).fetchone()[0]
+                    if incomplete:
+                        issues.append(f"{incomplete} partida(s) sem resultado")
+                    if issues:
+                        self._send(
+                            HTTPStatus.CONFLICT,
+                            {
+                                "error": (
+                                    "Não é possível encerrar a temporada: "
+                                    + "; ".join(issues)
+                                    + "."
+                                )
+                            },
+                        )
+                        return
+                    db.execute(
+                        "UPDATE competitions SET status = 'finished' WHERE id = ?",
+                        (competition_id,),
                     )
-                    return
-                competition_rounds = db.execute(
-                    """
-                    SELECT id, status FROM rounds
-                    WHERE competition_id = ?
-                    ORDER BY competition_round_number, id
-                    """,
-                    (competition_id,),
-                ).fetchall()
-                issues = []
-                if len(competition_rounds) != competition["round_count"]:
-                    issues.append(
-                        f"faltam {competition['round_count'] - len(competition_rounds)} rodada(s)"
-                    )
-                open_rounds = sum(
-                    row["status"] != "finished" for row in competition_rounds
-                )
-                if open_rounds:
-                    issues.append(f"{open_rounds} rodada(s) ainda não encerrada(s)")
-                empty_rounds = db.execute(
-                    """
-                    SELECT COUNT(*) FROM rounds r
-                    WHERE r.competition_id = ? AND NOT EXISTS (
-                        SELECT 1 FROM matches m
-                        WHERE m.round_id = r.id AND m.cancelled = FALSE
-                    )
-                    """,
-                    (competition_id,),
-                ).fetchone()[0]
-                if empty_rounds:
-                    issues.append(f"{empty_rounds} rodada(s) sem partidas válidas")
-                incomplete = db.execute(
-                    """
-                    SELECT COUNT(*) FROM matches m
-                    JOIN rounds r ON r.id = m.round_id
-                    WHERE r.competition_id = ? AND m.cancelled = FALSE
-                      AND (m.home_result IS NULL OR m.away_result IS NULL)
-                    """,
-                    (competition_id,),
-                ).fetchone()[0]
-                if incomplete:
-                    issues.append(f"{incomplete} partida(s) sem resultado")
-                if issues:
-                    self._send(
-                        HTTPStatus.CONFLICT,
+                    self._record_admin_audit(
+                        db,
+                        "finished",
+                        "competition",
+                        competition_id,
                         {
-                            "error": (
-                                "Não é possível encerrar a temporada: "
-                                + "; ".join(issues)
-                                + "."
-                            )
+                            "name": competition["name"],
+                            "season": competition["season"],
                         },
                     )
-                    return
-                db.execute(
-                    "UPDATE competitions SET status = 'finished' WHERE id = ?",
-                    (competition_id,),
-                )
-                self._record_admin_audit(
-                    db,
-                    "finished",
-                    "competition",
-                    competition_id,
-                    {
-                        "name": competition["name"],
-                        "season": competition["season"],
-                    },
-                )
-                final_round = competition_rounds[-1]
-                admin_id = db.execute(
-                    "SELECT id FROM users WHERE role = 'admin' ORDER BY id LIMIT 1"
-                ).fetchone()
-                if admin_id:
-                    make_finished_round_summary(
-                        db,
-                        db.execute(
-                            "SELECT * FROM rounds WHERE id = ?",
-                            (final_round["id"],),
-                        ).fetchone(),
-                        admin_id["id"],
-                    )
-            self._send(HTTPStatus.OK, {"ok": True})
+                    final_round = competition_rounds[-1]
+                    receipt, winners = settle_pool(db, final_round["id"], competition_id, self._audit_actor)
+            except SettlementError as exc:
+                self._send(HTTPStatus.CONFLICT, {"error": str(exc)})
+                return
+            except DB_INTEGRITY_ERRORS:
+                self._send(HTTPStatus.CONFLICT, {"error": "A liquidação não foi concluída; nenhum crédito parcial foi registrado."})
+                return
+            notify_settlement_winners(winners)
+            self._send(HTTPStatus.OK, {"ok": True, "settlement": receipt})
             return
 
         round_match = re.fullmatch(r"/api/admin/rounds/(\d+)", path)
@@ -6205,54 +6548,78 @@ class FutScoresHandler(BaseHTTPRequestHandler):
             if status not in ("active", "finished"):
                 self._send(HTTPStatus.BAD_REQUEST, {"error": "O status da rodada é inválido."})
                 return
-            with connect_db() as db:
-                lock_pool(db, round_id=round_id)
-                if not db.execute("SELECT 1 FROM rounds WHERE id = ?", (round_id,)).fetchone():
-                    self._send(HTTPStatus.NOT_FOUND, {"error": "Rodada não encontrada."})
-                    return
-                old_round = db.execute(
-                    "SELECT name, date_range, prize_cents, status, competition_id "
-                    "FROM rounds WHERE id = ?",
-                    (round_id,),
-                ).fetchone()
-                if old_round["competition_id"] is not None:
-                    prize_cents = 0
-                if db.execute("SELECT 1 FROM prize_payouts WHERE round_id=? LIMIT 1", (round_id,)).fetchone() and status != old_round["status"]:
-                    self._send(HTTPStatus.CONFLICT, {"error": "Reverta as premiações antes de iniciar novamente a rodada."})
-                    return
-                if prize_cents != old_round["prize_cents"] and db.execute("SELECT 1 FROM payments WHERE round_id=? AND paid=1 LIMIT 1",(round_id,)).fetchone():
-                    self._send(HTTPStatus.CONFLICT, {"error": "O valor da inscrição não pode mudar depois de pagamentos confirmados."})
-                    return
-                if status == "active":
-                    if old_round["competition_id"] is None:
-                        db.execute(
-                            "UPDATE rounds SET status = 'finished' "
-                            "WHERE status = 'active' AND competition_id IS NULL "
-                            "AND id != ?",
-                            (round_id,),
-                        )
-                db.execute(
-                    """
-                    UPDATE rounds SET name = ?, date_range = ?, prize_cents = ?, status = ?
-                    WHERE id = ?
-                    """,
-                    (name, date_range, prize_cents, status, round_id),
-                )
-                self._record_admin_audit(
-                    db,
-                    "updated",
-                    "round",
-                    round_id,
-                    {
-                        "nameBefore": old_round["name"],
-                        "nameAfter": name,
-                        "statusBefore": old_round["status"],
-                        "statusAfter": status,
-                        "dateRange": date_range,
-                        "prizeCents": prize_cents,
-                    },
-                )
-            self._send(HTTPStatus.OK, {"ok": True})
+            winners = []
+            receipt = None
+            try:
+                with connect_db() as db:
+                    if status == "active":
+                        # Catalog lock must precede the individual round lock.
+                        scope = db.execute("SELECT competition_id FROM rounds WHERE id=?", (round_id,)).fetchone()
+                        if scope and scope["competition_id"] is None:
+                            if isinstance(db, PostgresConnection):
+                                db.execute("SELECT pg_advisory_xact_lock(hashtextextended('futscores:weekly-catalog',0))").fetchone()
+                            elif not db.in_transaction:
+                                db.execute("BEGIN IMMEDIATE")
+                    lock_pool(db, round_id=round_id)
+                    if not db.execute("SELECT 1 FROM rounds WHERE id = ?", (round_id,)).fetchone():
+                        self._send(HTTPStatus.NOT_FOUND, {"error": "Rodada não encontrada."})
+                        return
+                    old_round = db.execute(
+                        "SELECT name, date_range, prize_cents, status, competition_id "
+                        "FROM rounds WHERE id = ?",
+                        (round_id,),
+                    ).fetchone()
+                    if old_round["competition_id"] is not None:
+                        prize_cents = 0
+                    settled = get_pool_settlement(db, round_id=round_id)
+                    if settled:
+                        if status == old_round["status"] and prize_cents == old_round["prize_cents"] and name == old_round["name"] and date_range == old_round["date_range"]:
+                            self._send(HTTPStatus.OK, {"ok": True, "alreadySettled": True, "settlement": settlement_info(settled)})
+                        else:
+                            self._send(HTTPStatus.CONFLICT, {"error": "Bolão liquidado. O encerramento e os valores não podem ser alterados."})
+                        return
+                    if db.execute("SELECT 1 FROM prize_payouts WHERE round_id=? LIMIT 1", (round_id,)).fetchone() and status != old_round["status"]:
+                        self._send(HTTPStatus.CONFLICT, {"error": "Reverta as premiações antes de iniciar novamente a rodada."})
+                        return
+                    if prize_cents != old_round["prize_cents"] and db.execute("SELECT 1 FROM payments WHERE round_id=? AND paid=1 LIMIT 1",(round_id,)).fetchone():
+                        self._send(HTTPStatus.CONFLICT, {"error": "O valor da inscrição não pode mudar depois de pagamentos confirmados."})
+                        return
+                    closing = status == "finished" and old_round["status"] == "active"
+                    if closing:
+                        require_pool_results(db, round_id)
+                    if status == "active" and old_round["competition_id"] is None:
+                        archive_unfunded_other_weeklies(db, round_id)
+                    db.execute(
+                        """
+                        UPDATE rounds SET name = ?, date_range = ?, prize_cents = ?, status = ?
+                        WHERE id = ?
+                        """,
+                        (name, date_range, prize_cents, status, round_id),
+                    )
+                    self._record_admin_audit(
+                        db,
+                        "updated",
+                        "round",
+                        round_id,
+                        {
+                            "nameBefore": old_round["name"],
+                            "nameAfter": name,
+                            "statusBefore": old_round["status"],
+                            "statusAfter": status,
+                            "dateRange": date_range,
+                            "prizeCents": prize_cents,
+                        },
+                    )
+                    if closing and old_round["competition_id"] is None:
+                        receipt, winners = settle_pool(db, round_id, None, self._audit_actor)
+            except SettlementError as exc:
+                self._send(HTTPStatus.CONFLICT, {"error": str(exc)})
+                return
+            except DB_INTEGRITY_ERRORS:
+                self._send(HTTPStatus.CONFLICT, {"error": "A liquidação não foi concluída; nenhum crédito parcial foi registrado."})
+                return
+            notify_settlement_winners(winners)
+            self._send(HTTPStatus.OK, {"ok": True, "settlement": receipt})
             return
 
         match_update = re.fullmatch(r"/api/admin/matches/(\d+)", path)
@@ -6300,6 +6667,9 @@ class FutScoresHandler(BaseHTTPRequestHandler):
                     self._send(HTTPStatus.NOT_FOUND, {"error":"Partida não encontrada."})
                     return
                 lock_pool(db, round_id=scope["round_id"])
+                if get_pool_settlement(db, round_id=scope["round_id"]):
+                    self._send(HTTPStatus.CONFLICT, {"error": "Bolão liquidado. Os resultados e dados das partidas estão protegidos."})
+                    return
                 if isinstance(db, PostgresConnection):
                     db.execute("SELECT id FROM matches WHERE id=? FOR UPDATE", (match_id,)).fetchone()
                 elif not db.in_transaction:
@@ -6540,6 +6910,12 @@ class FutScoresHandler(BaseHTTPRequestHandler):
                         {"error": "O prazo para confirmar pagamentos terminou no início do primeiro jogo."},
                     )
                     return
+                if get_pool_settlement(db, round_id=round_id):
+                    if old_paid == paid:
+                        self._send(HTTPStatus.OK, {"ok": True})
+                    else:
+                        self._send(HTTPStatus.CONFLICT, {"error": "Bolão já liquidado."})
+                    return
                 entry_reference = f"entry:round:{round_id}:{user_id}"
                 if old_paid and not paid and (round_row["status"] != "active" or (deadline is not None and match_has_started(deadline))):
                     self._send(HTTPStatus.CONFLICT, {"error": "O prazo para alterar inscrições terminou no início do primeiro jogo."})
@@ -6682,6 +7058,9 @@ class FutScoresHandler(BaseHTTPRequestHandler):
                         {"error": "Rodada não encontrada."},
                     )
                     return
+                if get_pool_settlement(db, round_id=round_id):
+                    self._send(HTTPStatus.CONFLICT, {"error": "Bolão liquidado. Preserve o histórico financeiro."})
+                    return
                 if round_row["competition_id"] is not None and db.execute(
                     """
                     SELECT 1 FROM competition_participants
@@ -6781,6 +7160,9 @@ class FutScoresHandler(BaseHTTPRequestHandler):
             scope=db.execute("SELECT round_id FROM matches WHERE id=?",(match_id,)).fetchone()
             if scope:
                 lock_pool(db, round_id=scope["round_id"])
+                if get_pool_settlement(db, round_id=scope["round_id"]):
+                    self._send(HTTPStatus.CONFLICT, {"error": "Bolão liquidado. Não é possível excluir a partida."})
+                    return
                 if db.execute("SELECT 1 FROM prize_payouts p JOIN rounds pr ON pr.id=p.round_id JOIN rounds r ON r.id=? WHERE pr.id=r.id OR (r.competition_id IS NOT NULL AND pr.competition_id=r.competition_id) LIMIT 1",(scope["round_id"],)).fetchone():
                     self._send(HTTPStatus.CONFLICT, {"error":"Reverta as premiações antes de excluir a partida."})
                     return
@@ -7337,7 +7719,7 @@ class FutScoresHandler(BaseHTTPRequestHandler):
                         payout_percentages = validate_payout_percentages(json.loads(round_row["payout_percentages"]))
                     except (json.JSONDecodeError, TypeError):
                         payout_percentages = None
-                    allocate_position_payouts(standings, prize_pool_cents, payout_percentages or [100])
+                    allocate_position_payouts(standings, prize_pool_cents, payout_percentages or [100], redistribute_vacant=round_row["status"] == "active")
                     if round_row["status"] == "finished":
                         actual_payouts = {
                             row["user_id"]: row["amount_cents"]
