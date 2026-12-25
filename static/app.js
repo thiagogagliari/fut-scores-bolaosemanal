@@ -598,8 +598,163 @@ function renderPublicDetail() {
   startMatchClockTimer(false);
 }
 
+function accountPasswordField(id, name, label, autocomplete = "new-password") {
+  return `<div class="field"><label for="${id}">${label}</label><div class="password-input-wrap">
+    <input id="${id}" name="${name}" type="password" autocomplete="${autocomplete}" required minlength="8" maxlength="1024" placeholder="${autocomplete === "new-password" ? "Mínimo de 8 caracteres" : "Sua senha atual"}">
+    <button class="password-visibility-toggle" type="button" aria-label="Mostrar senha" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/><path class="password-eye-slash" d="m3 3 18 18"/></svg></button>
+  </div></div>`;
+}
+
+function bindPasswordVisibility() {
+  app.querySelectorAll(".password-visibility-toggle").forEach(button => {
+    button.addEventListener("click", () => {
+      const input = button.closest(".password-input-wrap")?.querySelector("input");
+      if (!input) return;
+      const visible = input.type === "password";
+      input.type = visible ? "text" : "password";
+      button.classList.toggle("is-visible", visible);
+      button.setAttribute("aria-label", visible ? "Ocultar senha" : "Mostrar senha");
+      button.setAttribute("aria-pressed", String(visible));
+    });
+  });
+}
+
+function openPasswordRecovery(email = "") {
+  stopStateSync();
+  state.recoveryMode = "forgot";
+  state.recoveryToken = null;
+  state.recoveryEmail = email;
+  state.recoveryNotice = "";
+  state.authNotice = "";
+  renderAuth();
+}
+
+function renderRecoveryAuth() {
+  const resetting = state.recoveryMode === "reset";
+  app.innerHTML = `<main class="auth-recovery-page">
+    <a class="brand" href="/" aria-label="Fut Scores — início">FUT<span>//</span>SCORES</a>
+    <section class="auth-card auth-recovery-card">
+      <button class="auth-back-home" type="button" data-recovery-back>← Voltar para o login</button>
+      <p class="eyebrow">Segurança da conta</p>
+      <h2>${resetting ? "Crie sua nova senha" : "Esqueceu sua senha?"}</h2>
+      <p class="auth-recovery-description">${resetting ? "Sua conta, saldo, palpites e histórico serão mantidos. Por segurança, você sairá de todos os dispositivos." : "Informe o e-mail do seu cadastro para recuperar o acesso sem criar outra conta."}</p>
+      ${state.recoveryNotice ? `<p class="account-security-notice" role="status">${escapeText(state.recoveryNotice)}</p>` : ""}
+      <form id="password-recovery-form">
+        ${resetting ? accountPasswordField("reset-password", "newPassword", "Nova senha") + accountPasswordField("reset-confirm", "confirmPassword", "Confirme a nova senha") : `<div class="field"><label for="recovery-email">E-mail cadastrado</label><input id="recovery-email" name="email" type="email" autocomplete="email" maxlength="254" required value="${escapeText(state.recoveryEmail || "")}" placeholder="voce@email.com"></div>`}
+        <p class="auth-form-feedback" role="alert" hidden></p>
+        <button class="primary-button" type="submit">${resetting ? "Redefinir senha" : "Enviar link de recuperação"}</button>
+      </form>
+      ${resetting ? '<button type="button" class="auth-recovery-link" data-recovery-new>Solicitar um novo link</button>' : '<p class="demo-note">O link expira em 30 minutos. Verifique a caixa de spam. Se não tiver acesso ao seu e-mail, fale com <a href="mailto:bolaofutscores@gmail.com">bolaofutscores@gmail.com</a>.</p>'}
+    </section>
+  </main>${renderInstitutionalFooter()}`;
+  bindPasswordVisibility();
+  app.querySelector("[data-recovery-back]")?.addEventListener("click", () => {
+    state.recoveryMode = null;
+    state.recoveryToken = null;
+    state.register = false;
+    renderAuth();
+  });
+  app.querySelector("[data-recovery-new]")?.addEventListener("click", () => openPasswordRecovery());
+  app.querySelector("#password-recovery-form")?.addEventListener("submit", async event => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const button = form.querySelector("button[type=submit]");
+    const feedback = form.querySelector(".auth-form-feedback");
+    if (button.disabled) return;
+    const payload = Object.fromEntries(new FormData(form).entries());
+    feedback.hidden = true;
+    if (resetting && payload.newPassword !== payload.confirmPassword) {
+      feedback.textContent = "As senhas não coincidem.";
+      feedback.hidden = false;
+      return;
+    }
+    button.disabled = true;
+    try {
+      if (resetting) {
+        payload.token = state.recoveryToken;
+        await api("/api/password/reset", {method: "POST", body: JSON.stringify(payload)});
+        clearAuthenticatedState();
+        state.authNotice = "Senha redefinida com sucesso. Entre com sua nova senha.";
+        renderAuth();
+      } else {
+        const result = await api("/api/password/forgot", {method: "POST", body: JSON.stringify(payload)});
+        state.recoveryEmail = payload.email;
+        state.recoveryNotice = result.message;
+        renderAuth();
+      }
+    } catch (error) {
+      feedback.textContent = error.message;
+      feedback.hidden = false;
+    } finally {
+      button.disabled = false;
+    }
+  });
+}
+
+function renderAccountSecurity() {
+  if (state.user.role !== "player") return "";
+  return `<section class="panel account-security-panel">
+    <div class="panel-heading"><div><h2>Segurança da conta</h2><span class="subtle">Proteja seu cadastro e suas movimentações.</span></div></div>
+    <div class="account-security-grid">
+      <form class="account-security-form" data-account-security="change">
+        <h3>Alterar minha senha</h3>
+        <p>Depois da alteração, será necessário entrar novamente em todos os dispositivos.</p>
+        ${accountPasswordField("current-password", "currentPassword", "Senha atual", "current-password")}
+        ${accountPasswordField("change-password", "newPassword", "Nova senha")}
+        ${accountPasswordField("change-confirm", "confirmPassword", "Confirme a nova senha")}
+        <p class="auth-form-feedback" role="alert" hidden></p>
+        <button class="save-button" type="submit">Alterar senha</button>
+      </form>
+      <form class="account-security-form" data-account-security="logout-all">
+        <h3>Encerrar todas as sessões</h3>
+        <p>Saia da sua conta em todos os dispositivos, inclusive neste, e invalide links de recuperação pendentes.</p>
+        ${accountPasswordField("logout-password", "currentPassword", "Confirme sua senha", "current-password")}
+        <p class="auth-form-feedback" role="alert" hidden></p>
+        <button type="submit" class="member-action">Sair de todos os dispositivos</button>
+      </form>
+    </div>
+  </section>`;
+}
+
+function bindAccountSecurity() {
+  bindPasswordVisibility();
+  app.querySelectorAll("[data-account-security]").forEach(form => form.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (state.securitySubmitting) return;
+    const action = form.dataset.accountSecurity;
+    const feedback = form.querySelector(".auth-form-feedback");
+    const button = form.querySelector("button[type=submit]");
+    const payload = Object.fromEntries(new FormData(form).entries());
+    feedback.hidden = true;
+    if (action === "change" && payload.newPassword !== payload.confirmPassword) {
+      feedback.textContent = "As senhas não coincidem.";
+      feedback.hidden = false;
+      return;
+    }
+    state.securitySubmitting = true;
+    button.disabled = true;
+    try {
+      await api("/api/password/" + action, {method: "POST", body: JSON.stringify(payload)});
+      clearAuthenticatedState();
+      state.authNotice = action === "change" ? "Senha alterada com sucesso. Entre com sua nova senha." : "Todas as sessões foram encerradas.";
+      renderAuth();
+    } catch (error) {
+      feedback.textContent = error.message;
+      feedback.hidden = false;
+    } finally {
+      state.securitySubmitting = false;
+      button.disabled = false;
+    }
+  }));
+}
+
+function securityFormEditing() {
+  return state.securitySubmitting || (state.tab === "account" && Array.from(app.querySelectorAll(".account-security-form input")).some(input => Boolean(input.value)));
+}
+
 function renderAuth() {
   stopMatchClockTimer();
+  if (state.recoveryMode) { renderRecoveryAuth(); return; }
   const register = state.register;
   const policyVersion = register ? String(document.querySelector('meta[name="futscores-policy-version"]')?.content || "") : "";
   const policyAvailable = /^[a-f0-9]{64}$/.test(policyVersion);
@@ -624,18 +779,21 @@ function renderAuth() {
         <form class="auth-card" id="auth-form">
           <p class="eyebrow">${register ? "Faça parte do bolão" : "Entre para jogar"}</p>
           <h2>${register ? "Entre para o time" : "A bola está rolando"}</h2>
+          ${state.authNotice ? `<p class="account-security-notice" role="status">${escapeText(state.authNotice)}</p>` : ""}
           <div class="auth-tabs" role="tablist">
             <button type="button" data-mode="login" class="${register ? "" : "active"}">Entrar</button>
             <button type="button" data-mode="register" class="${register ? "active" : ""}">Criar cadastro</button>
           </div>
           ${register ? `<div class="field"><label for="name">Nome</label><input id="name" name="name" autocomplete="name" placeholder="Como a galera te chama?" required minlength="2" maxlength="60"></div>` : ""}
-          <div class="field"><label for="email">E-mail</label><input id="email" name="email" type="email" autocomplete="email" placeholder="voce@email.com" required></div>
+          <div class="field"><label for="email">E-mail</label><input id="email" name="email" type="email" autocomplete="email" maxlength="254" placeholder="voce@email.com" required></div>
           <div class="field"><label for="password">Senha</label><div class="password-input-wrap">
-            <input id="password" name="password" type="password" autocomplete="${register ? "new-password" : "current-password"}" placeholder="${register ? "Mínimo de 8 caracteres" : "Sua senha"}" required minlength="8">
+            <input id="password" name="password" type="password" autocomplete="${register ? "new-password" : "current-password"}" placeholder="${register ? "Mínimo de 8 caracteres" : "Sua senha"}" required minlength="8" maxlength="1024">
             <button class="password-visibility-toggle" type="button" aria-label="Mostrar senha" aria-pressed="false">
               <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/><path class="password-eye-slash" d="m3 3 18 18"/></svg>
             </button>
           </div></div>
+          ${register ? accountPasswordField("register-confirm", "passwordConfirmation", "Confirme a senha") : ""}
+          <button type="button" class="auth-recovery-link" data-forgot-password>${register ? "Já tem conta? Recupere sua senha" : "Esqueci minha senha"}</button>
           ${register ? `<div class="field"><label for="team">Time do coração</label><select id="team" name="team" required><option value="">Escolha seu time</option>${state.teams.map((team) => `<option value="${escapeText(team.name)}">${escapeText(team.name)}</option>`).join("")}</select></div>` : ""}
           ${register ? `<div class="field"><label for="phone">Telefone (opcional)</label><input id="phone" name="phone" type="tel" autocomplete="tel" maxlength="30" placeholder="(11) 99999-9999"></div>
           <div class="field"><label for="pixKey">Chave Pix (opcional)</label><input id="pixKey" name="pixKey" maxlength="140" placeholder="CPF, e-mail, telefone ou chave aleatória"></div>` : ""}
@@ -657,26 +815,31 @@ function renderAuth() {
     </main>${renderInstitutionalFooter()}`;
 
   bindPhoneMask(app);
-  app.querySelector("[data-back-public]")?.addEventListener("click", () => {
+  app.querySelector("[data-back-public]")?.addEventListener("click", async () => {
     state.authVisible = false;
-    renderPublicHome();
+    if (!state.publicCatalog) {
+      try {
+        const [catalog, teams] = await Promise.all([fetchCatalog(null), api("/api/teams")]);
+        state.publicCatalog = catalog;
+        state.teams = teams.teams || [];
+      } catch (error) { toast(error.message, true); return; }
+    }
+    if (!state.recoveryMode) renderPublicHome();
   });
   app.querySelectorAll("[data-mode]").forEach((button) => {
-    button.addEventListener("click", () => {
+    button.addEventListener("click", async () => {
       state.register = button.dataset.mode === "register";
+      if (state.register && !state.teams.length) {
+        try {
+          const teams = await api("/api/teams");
+          state.teams = teams.teams || [];
+        } catch (error) { toast(error.message, true); }
+      }
       renderAuth();
     });
   });
-  app.querySelector(".password-visibility-toggle")?.addEventListener("click", (event) => {
-    const button = event.currentTarget;
-    const password = app.querySelector("#password");
-    const visible = password.type === "password";
-    password.type = visible ? "text" : "password";
-    button.classList.toggle("is-visible", visible);
-    button.setAttribute("aria-label", visible ? "Ocultar senha" : "Mostrar senha");
-    button.setAttribute("aria-pressed", String(visible));
-    password.focus();
-  });
+  bindPasswordVisibility();
+  app.querySelector("[data-forgot-password]")?.addEventListener("click", () => openPasswordRecovery(app.querySelector("#email")?.value || ""));
   app.querySelector("#auth-form").addEventListener("submit", submitAuth);
 }
 
@@ -701,6 +864,10 @@ async function submitAuth(event) {
   const form = new FormData(event.currentTarget);
   const payload = Object.fromEntries(form.entries());
   if (state.register) {
+    if (typeof payload.passwordConfirmation === "string" && payload.password !== payload.passwordConfirmation) {
+      toast("As senhas não coincidem.", true);
+      return;
+    }
     payload.adultConfirmed = payload.adultConfirmed === "on";
     payload.termsAccepted = payload.termsAccepted === "on";
     payload.privacyAcknowledged = payload.privacyAcknowledged === "on";
@@ -711,6 +878,7 @@ async function submitAuth(event) {
       method: "POST", body: JSON.stringify(payload),
     });
     state.user = result.user;
+    state.authNotice = "";
     state.adminSection = "overview";
     resetAdminSeason();
     state.register = false;
@@ -2208,7 +2376,7 @@ function renderAccount() {
       <div class="account-balance"><span>Saldo disponível</span><strong>${formatCurrency(balance)}</strong><button type="button" class="save-button" data-tab="wallet">Abrir carteira</button></div>
     </div>
     ${renderAccountNavigation(section)}
-    ${section === "profile" ? profile : section === "notices" ? renderParticipantNotices() : section === "agenda" ? renderParticipantAgenda() : !account ? '<p class="empty-note">Não foi possível carregar seu painel. <button type="button" class="member-action" data-account-refresh>Tentar novamente</button></p>' : section === "pools" ? poolSection : overview}
+    ${section === "profile" ? profile + renderAccountSecurity() : section === "notices" ? renderParticipantNotices() : section === "agenda" ? renderParticipantAgenda() : !account ? '<p class="empty-note">Não foi possível carregar seu painel. <button type="button" class="member-action" data-account-refresh>Tentar novamente</button></p>' : section === "pools" ? poolSection : overview}
   </section>`;
 }
 
@@ -3497,6 +3665,7 @@ function renderApp() {
     });
     if (state.compareOpen) compareDialog.showModal();
   }
+  if (activeNav === "account" && state.accountSection === "profile") bindAccountSecurity();
   app.querySelector("#profile-form")?.addEventListener("submit", async (event) => {
     event.preventDefault();
     const values = Object.fromEntries(new FormData(event.currentTarget).entries());
@@ -3771,7 +3940,7 @@ async function syncUserState(force = false) {
       state.pendingRender = true;
       updateFeeCard();
     }
-    const editingAccount = state.withdrawalSubmitting || (["account", "wallet"].includes(state.tab) &&
+    const editingAccount = securityFormEditing() || state.withdrawalSubmitting || (["account", "wallet"].includes(state.tab) &&
       app.contains(document.activeElement) && document.activeElement?.matches("input, select, textarea"));
     if (state.tab === "wallet" && state.walletNeedsRefresh && !editingAccount) {
       const wallet = await api("/api/wallet");
@@ -3788,7 +3957,7 @@ async function syncUserState(force = false) {
       if (await loadHistorySeason(chosen || currentUserSeason(), true)) state.pendingRender = true;
     }
     state.syncErrorShown = false;
-    const stillEditing = state.withdrawalSubmitting || (["account", "wallet"].includes(state.tab) &&
+    const stillEditing = securityFormEditing() || state.withdrawalSubmitting || (["account", "wallet"].includes(state.tab) &&
       app.contains(document.activeElement) && document.activeElement?.matches("input, select, textarea"));
     if (state.pendingRender && !state.loggedDetail && !stillEditing && !hasUnsubmittedPicks()) {
       state.pendingRender = false;
@@ -4381,53 +4550,85 @@ function bindAdminEvents() {
   }));
 }
 
+function clearAuthenticatedState() {
+  stopStateSync();
+  shownWalletActivityIds.clear();
+  shownMatchReminderIds.clear();
+  state.withdrawalRequestKey = null;
+  state.withdrawalSubmitting = false;
+  state.walletNeedsRefresh = false;
+  state.user = null;
+  state.data = null;
+  state.catalogSeason = null;
+  state.rankingSeason = null;
+  state.historySeason = null;
+  state.profileHistory = null;
+  state.historyLoadedAt = 0;
+  historyLoadSerial++;
+  catalogLoadSerial++;
+  state.publicFilter = "active";
+  state.adminData = null;
+  resetAdminSeason();
+  state.adminSection = "overview";
+  state.walletData = null;
+  state.accountData = null;
+  state.accountSection = "overview";
+  state.agendaFilter = "all";
+  state.accountPoolFilter = "active";
+  state.loggedDetail = false;
+  state.publicDetail = null;
+  state.pixPayment = null;
+  state.selectedPoolRoundId = null;
+  state.manualCreditAttempt = null;
+  state.rankingKind = null;
+  clearRankingSelection();
+  state.pendingRender = false;
+  state.tab = "picks";
+  state.poolSection = "picks";
+  state.selectedMember = null;
+  state.compareOpen = false;
+  adminLoadSerial++;
+  state.recoveryMode = null;
+  state.recoveryToken = null;
+  state.recoveryEmail = "";
+  state.recoveryNotice = "";
+  state.authNotice = "";
+  state.register = false;
+  state.securitySubmitting = false;
+}
+
 async function logout() {
   try {
     await api("/api/logout", { method: "POST", body: "{}" });
-    stopStateSync();
-    shownWalletActivityIds.clear();
-    state.withdrawalRequestKey = null;
-    state.withdrawalSubmitting = false;
-    state.walletNeedsRefresh = false;
-    state.user = null;
-    state.data = null;
-    state.catalogSeason = null;
-    state.rankingSeason = null;
-    state.historySeason = null;
-    state.profileHistory = null;
-    state.historyLoadedAt = 0;
-    historyLoadSerial++;
-    catalogLoadSerial++;
-    state.publicFilter = "active";
-    state.adminData = null;
-    resetAdminSeason();
-    state.adminSection = "overview";
-    state.walletData = null;
-    state.accountData = null;
-    state.accountSection = "overview";
-    state.agendaFilter = "all";
-    state.accountPoolFilter = "active";
-    state.loggedDetail = false;
-    state.publicDetail = null;
-    state.pixPayment = null;
-    state.selectedPoolRoundId = null;
-    state.manualCreditAttempt = null;
-    state.rankingKind = null;
-    clearRankingSelection();
-    state.pendingRender = false;
-    state.tab = "picks";
-    state.poolSection = "picks";
-    state.selectedMember = null;
-    state.compareOpen = false;
+    clearAuthenticatedState();
     renderAuth();
   } catch (error) {
     toast(error.message, true);
   }
 }
 
+function consumePasswordResetLink() {
+  const resetPrefix = "#redefinir-senha=";
+  if (window.location?.hash?.startsWith(resetPrefix)) {
+    const token = window.location.hash.slice(resetPrefix.length);
+    clearAuthenticatedState();
+    state.recoveryToken = /^[A-Za-z0-9_-]{43}$/.test(token) ? token : "";
+    state.recoveryMode = "reset";
+    if (!state.recoveryToken) state.recoveryNotice = "Link inválido. Solicite um novo link.";
+    // The secret stays only in memory; never send it in a GET query or preserve it in history.
+    window.history?.replaceState(null, "", window.location.pathname + window.location.search);
+    renderAuth();
+    return true;
+  }
+  return false;
+}
+
 async function start() {
+  if (consumePasswordResetLink()) return;
   try {
-    state.data = await fetchUserState(null, true);
+    const initialData = await fetchUserState(null, true);
+    if (state.recoveryMode) return;
+    state.data = initialData;
     state.teams = state.data.teams || [];
     state.user = state.data.user;
     shownWalletActivityIds.clear();
@@ -4438,10 +4639,12 @@ async function start() {
     } else {
       await openInitialPlayerCatalog();
     }
-    renderApp();
+    if (!state.recoveryMode) renderApp();
   } catch (error) {
+    if (state.recoveryMode) return;
     try {
       const [catalog, teams] = await Promise.all([fetchCatalog(null), api("/api/teams")]);
+      if (state.recoveryMode) return;
       state.publicCatalog = catalog;
       state.teams = teams.teams || [];
       state.user = null;
@@ -4450,12 +4653,14 @@ async function start() {
       state.historyLoadedAt = 0;
       renderPublicHome();
     } catch (catalogError) {
+      if (state.recoveryMode) return;
       if (error.message !== "Entre na sua conta para continuar.") toast(catalogError.message, true);
       renderAuth();
     }
   }
 }
 
+window.addEventListener("hashchange", consumePasswordResetLink);
 window.addEventListener("focus", syncUserState);
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible") syncUserState();

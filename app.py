@@ -5,6 +5,10 @@ import binascii
 import hashlib
 import hmac
 import json
+import ipaddress
+import smtplib
+import ssl
+from email.message import EmailMessage
 import os
 import re
 import secrets
@@ -1171,12 +1175,117 @@ def install_integrity_guards(db: Any) -> None:
                 VALUES ({values},strftime('%Y-%m-%dT%H:%M:%fZ','now')); END""")
 
 
+# Password recovery stores hashes, never the original recovery secrets.
+RESET_TTL = 30 * 60
+RESET_RESPONSE_DELAY = 1.2
+RECOVERY_NOTICE = "Se o e-mail estiver vinculado a uma conta elegível, enviaremos um link para redefinir a senha. Confira também o spam."
+RECOVERY_UNAVAILABLE = "Recuperação por e-mail temporariamente indisponível. Entre em contato: bolaofutscores@gmail.com."
+
+
+def valid_account_email(email: object) -> bool:
+    return isinstance(email, str) and len(email) <= 254 and bool(
+        re.fullmatch(r"[^\s@<>\x00-\x1f\x7f]+@[^\s@<>\x00-\x1f\x7f]+\.[^\s@<>\x00-\x1f\x7f]+", email)
+    )
+
+
+def recovery_origin() -> str:
+    value = os.environ.get("FUTSCORES_PUBLIC_URL", "https://fut-scores-bolaosemanal.vercel.app").strip().rstrip("/")
+    try:
+        parsed = urlsplit(value)
+        if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password or parsed.path or parsed.query or parsed.fragment:
+            return ""
+        if not re.fullmatch(r"[A-Za-z0-9.-]+(?::\d{1,5})?", parsed.netloc):
+            return ""
+        return value
+    except ValueError:
+        return ""
+
+
+def account_mail_configured() -> bool:
+    if os.environ.get("FUTSCORES_RESEND_API_KEY", "").strip():
+        return valid_account_email(os.environ.get("FUTSCORES_EMAIL_FROM", "").strip())
+    return valid_account_email(os.environ.get("FUTSCORES_SMTP_USER", "").strip()) and bool(
+        os.environ.get("FUTSCORES_SMTP_APP_PASSWORD", "").strip()
+    )
+
+
+def send_account_email(recipient: str, subject: str, body: str) -> None:
+    """Send transactional mail without logging credentials or recovery links."""
+    key = os.environ.get("FUTSCORES_RESEND_API_KEY", "").strip()
+    if key:
+        sender = os.environ["FUTSCORES_EMAIL_FROM"].strip()
+        request = Request("https://api.resend.com/emails", method="POST",
+            headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json",
+                     "User-Agent": "FUTSCORES-account/1.0"},
+            data=json.dumps({"from": f"FUTSCORES <{sender}>", "to": [recipient], "subject": subject, "text": body}).encode())
+        with urlopen(request, timeout=5) as response:
+            response.read(4096)
+        return
+    sender = os.environ["FUTSCORES_SMTP_USER"].strip()
+    password = "".join(os.environ["FUTSCORES_SMTP_APP_PASSWORD"].split())
+    message = EmailMessage()
+    message["From"] = f"FUTSCORES <{sender}>"
+    message["To"] = recipient
+    message["Subject"] = subject
+    message.set_content(body)
+    with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=5, context=ssl.create_default_context()) as smtp:
+        smtp.login(sender, password)
+        smtp.send_message(message)
+
+
+def auth_rate_allowed(rules: list[tuple[str, int, int]]) -> bool:
+    """Atomically reserve attempts in durable, bounded time windows across instances."""
+    now = int(time.time())
+    allowed = True
+    with connect_db() as db:
+        db.execute("DELETE FROM auth_rate_limits WHERE expires_at <= ?", (now,))
+        # Consistent lock order to avoid deadlocks if concurrent requests share a bucket.
+        for key, window, maximum in sorted(rules):
+            bucket = hashlib.sha256(key.encode()).hexdigest()
+            start = now - now % window
+            result = db.execute(
+                """INSERT INTO auth_rate_limits(bucket, window_start, hits, expires_at)
+                   VALUES (?, ?, 1, ?) ON CONFLICT(bucket, window_start) DO UPDATE
+                   SET hits = auth_rate_limits.hits + 1 WHERE auth_rate_limits.hits < ?
+                   RETURNING hits""", (bucket, start, start + window, maximum)
+            ).fetchone()
+            if result is None:
+                allowed = False
+    return allowed
+
+
+def locked_auth_user(db: Any, user_id: int) -> Any:
+    lock_wallet(db, user_id)
+    return db.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+
+
+def new_account_password(body: dict[str, object]) -> str | None:
+    password = body.get("newPassword")
+    if not isinstance(password, str) or not 8 <= len(password) <= 1024 or password != body.get("confirmPassword"):
+        return None
+    return password
+
+
 def init_database() -> None:
     with connect_db() as db:
         if DATABASE_URL:
             create_postgres_schema(db)
         else:
             create_sqlite_schema(db)
+
+        db.execute("""CREATE TABLE IF NOT EXISTS password_reset_tokens (
+            user_id BIGINT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+            token_hash TEXT NOT NULL UNIQUE,
+            expires_at BIGINT NOT NULL
+        )""")
+        db.execute("""CREATE TABLE IF NOT EXISTS auth_rate_limits (
+            bucket TEXT NOT NULL,
+            window_start BIGINT NOT NULL,
+            hits INTEGER NOT NULL,
+            expires_at BIGINT NOT NULL,
+            PRIMARY KEY(bucket, window_start)
+        )""")
+        db.execute("CREATE INDEX IF NOT EXISTS auth_rate_expiry ON auth_rate_limits(expires_at)")
 
         db.execute("""CREATE TABLE IF NOT EXISTS registration_declarations (
             user_id BIGINT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
@@ -6745,6 +6854,135 @@ class FutScoresHandler(BaseHTTPRequestHandler):
         headers = {"Cache-Control": "public, max-age=86400"} if parse_qs(urlsplit(self.path).query).get("v") else None
         self._send(HTTPStatus.OK, content, content_type, headers)
 
+    def _auth_client_key(self) -> str:
+        # On Vercel use the platform's forwarded address, not a client-selected header.
+        value = self.headers.get("x-vercel-forwarded-for", "") if os.environ.get("VERCEL") == "1" else ""
+        try:
+            return str(ipaddress.ip_address(value.split(",")[0].strip() or self.client_address[0]))
+        except (ValueError, TypeError, IndexError, AttributeError):
+            return "unknown"
+
+    def _auth_clear_cookie(self) -> dict[str, str]:
+        return {"Set-Cookie": "futscores_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0" + self._secure_cookie_suffix()}
+
+    def _password_forgot(self, body: dict[str, object]) -> None:
+        started = time.monotonic()
+        email = body.get("email")
+        email = email.strip().lower() if isinstance(email, str) else ""
+        if not valid_account_email(email):
+            self._send(HTTPStatus.BAD_REQUEST, {"error": "Informe um e-mail válido."})
+            return
+        origin = recovery_origin()
+        if not origin or not account_mail_configured():
+            self._send(HTTPStatus.SERVICE_UNAVAILABLE, {"error": RECOVERY_UNAVAILABLE})
+            return
+        # Apply IP/global limits before allocating per-address buckets.
+        allowed = auth_rate_allowed([
+            ("forgot-ip:" + self._auth_client_key(), 3600, 10),
+            ("forgot-global", 3600, 100),
+        ])
+        if allowed:
+            allowed = auth_rate_allowed([("forgot-minute:" + email, 60, 1), ("forgot-hour:" + email, 3600, 3)])
+        if allowed:
+            token = secrets.token_urlsafe(32)
+            digest = hashlib.sha256(token.encode()).hexdigest()
+            user_id = None
+            with connect_db() as db:
+                candidate = db.execute("SELECT id FROM users WHERE email = ?", (email,)).fetchone()
+                if candidate:
+                    user = locked_auth_user(db, candidate["id"])
+                    if user and user["role"] == "player" and not user["is_blocked"] and user["email"].lower() == email:
+                        user_id = user["id"]
+                        db.execute("DELETE FROM password_reset_tokens WHERE expires_at <= ?", (int(time.time()),))
+                        db.execute("""INSERT INTO password_reset_tokens(user_id, token_hash, expires_at)
+                            VALUES (?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET
+                            token_hash = excluded.token_hash, expires_at = excluded.expires_at""",
+                            (user_id, digest, int(time.time()) + RESET_TTL))
+            if user_id is not None:
+                link = f"{origin}/#redefinir-senha={token}"
+                message = ("Você solicitou a recuperação de acesso à sua conta FUTSCORES.\n\n"
+                           f"Para criar uma nova senha, abra este link:\n{link}\n\n"
+                           "O link é válido por 30 minutos, uma única vez. Se você não fez este pedido, ignore esta mensagem. "
+                           "Nunca compartilhe o link ou sua senha.\n\nEquipe FUTSCORES")
+                try:
+                    send_account_email(email, "FUTSCORES — Redefinição de senha", message)
+                except Exception as exc:
+                    print("FUTSCORES: falha no envio de recuperação:", type(exc).__name__)
+                    with connect_db() as db:
+                        db.execute("DELETE FROM password_reset_tokens WHERE user_id=? AND token_hash=?", (user_id, digest))
+        time.sleep(max(0, RESET_RESPONSE_DELAY - (time.monotonic() - started)))
+        self._send(HTTPStatus.OK, {"ok": True, "message": RECOVERY_NOTICE})
+
+    def _password_reset(self, body: dict[str, object]) -> None:
+        if not auth_rate_allowed([("reset-ip:" + self._auth_client_key(), 900, 20)]):
+            self._send(HTTPStatus.TOO_MANY_REQUESTS, {"error": "Muitas tentativas. Aguarde alguns minutos."})
+            return
+        password = new_account_password(body)
+        if password is None:
+            self._send(HTTPStatus.BAD_REQUEST, {"error": "Use ao menos 8 caracteres e confirme a nova senha corretamente."})
+            return
+        token = body.get("token")
+        if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}", token):
+            self._send(HTTPStatus.BAD_REQUEST, {"error": "Link inválido ou expirado. Solicite um novo link."})
+            return
+        digest = hashlib.sha256(token.encode()).hexdigest()
+        changed = False
+        with connect_db() as db:
+            candidate = db.execute("SELECT user_id FROM password_reset_tokens WHERE token_hash=? AND expires_at>?", (digest, int(time.time()))).fetchone()
+            if candidate:
+                uid = candidate["user_id"]
+                user = locked_auth_user(db, uid)
+                if user and user["role"] == "player" and not user["is_blocked"]:
+                    # Recheck after taking the account lock; one request can consume the token.
+                    consumed = db.execute("""DELETE FROM password_reset_tokens
+                        WHERE user_id=? AND token_hash=? AND expires_at>? RETURNING user_id""",
+                        (uid, digest, int(time.time()))).fetchone()
+                    if consumed:
+                        db.execute("UPDATE users SET password_hash=? WHERE id=?", (hash_password(password), uid))
+                        db.execute("DELETE FROM sessions WHERE user_id=?", (uid,))
+                        changed = True
+        if not changed:
+            self._send(HTTPStatus.BAD_REQUEST, {"error": "Link inválido ou expirado. Solicite um novo link."})
+            return
+        self._send(HTTPStatus.OK, {"ok": True}, extra_headers=self._auth_clear_cookie())
+
+    def _password_authenticated(self, path: str, body: dict[str, object]) -> None:
+        user = self._require_user()
+        if not user:
+            return
+        uid = user["id"]
+        if user["role"] != "player":
+            self._send(HTTPStatus.FORBIDDEN, {"error": "A senha administrativa deve ser gerenciada pela configuração segura do servidor."})
+            return
+        if not auth_rate_allowed([("account-security:" + str(uid), 900, 10)]):
+            self._send(HTTPStatus.TOO_MANY_REQUESTS, {"error": "Muitas tentativas. Aguarde alguns minutos."})
+            return
+        current = body.get("currentPassword")
+        if not isinstance(current, str) or not 8 <= len(current) <= 1024:
+            self._send(HTTPStatus.BAD_REQUEST, {"error": "Informe sua senha atual."})
+            return
+        change = path == "/api/password/change"
+        password = new_account_password(body) if change else None
+        if change and (password is None or current == password):
+            self._send(HTTPStatus.BAD_REQUEST, {"error": "Escolha uma nova senha diferente da atual, com ao menos 8 caracteres, e confirme-a."})
+            return
+        status = HTTPStatus.OK
+        payload = {"ok": True}
+        with connect_db() as db:
+            fresh = locked_auth_user(db, uid)
+            session = db.execute("SELECT 1 FROM sessions WHERE token=? AND user_id=? AND expires_at>?",
+                                 (self._cookie("futscores_session"), uid, int(time.time()))).fetchone()
+            if not session or not fresh or fresh["is_blocked"] or fresh["role"] != "player":
+                status, payload = HTTPStatus.UNAUTHORIZED, {"error": "Entre na sua conta para continuar."}
+            elif not password_matches(current, fresh["password_hash"]):
+                status, payload = HTTPStatus.BAD_REQUEST, {"error": "Senha atual incorreta."}
+            else:
+                if change:
+                    db.execute("UPDATE users SET password_hash=? WHERE id=?", (hash_password(password), uid))
+                db.execute("DELETE FROM sessions WHERE user_id=?", (uid,))
+                db.execute("DELETE FROM password_reset_tokens WHERE user_id=?", (uid,))
+        self._send(status, payload, extra_headers=self._auth_clear_cookie() if status == HTTPStatus.OK else None)
+
     def do_POST(self) -> None:
         if not self._allow_mutation(json_required=True):
             return
@@ -6769,13 +7007,23 @@ class FutScoresHandler(BaseHTTPRequestHandler):
         participation_match = re.fullmatch(
             r"/api/competitions/(\d+)/participation", path
         )
-        if path not in ("/api/login", "/api/register", "/api/logout", "/api/wallet/deposits", "/api/wallet/withdrawals") and not participation_match:
+        if path not in ("/api/login", "/api/register", "/api/logout", "/api/wallet/deposits", "/api/wallet/withdrawals", "/api/password/forgot", "/api/password/reset", "/api/password/change", "/api/password/logout-all") and not participation_match:
             self._send(HTTPStatus.NOT_FOUND, {"error": "Rota não encontrada."})
             return
         try:
             body = self._json_body()
         except ValueError as exc:
             self._send(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            return
+
+        if path == "/api/password/forgot":
+            self._password_forgot(body)
+            return
+        if path == "/api/password/reset":
+            self._password_reset(body)
+            return
+        if path in ("/api/password/change", "/api/password/logout-all"):
+            self._password_authenticated(path, body)
             return
 
         if participation_match:
@@ -6990,9 +7238,13 @@ class FutScoresHandler(BaseHTTPRequestHandler):
             if len(name) < 2 or len(name) > 60:
                 self._send(HTTPStatus.BAD_REQUEST, {"error": "Seu nome deve ter entre 2 e 60 caracteres."})
                 return
-            if "@" not in email or len(email) > 254:
+            if not valid_account_email(email):
                 self._send(HTTPStatus.BAD_REQUEST, {"error": "Informe um e-mail válido."})
                 return
+            if "passwordConfirmation" in body and body["passwordConfirmation"] != password:
+                self._send(HTTPStatus.BAD_REQUEST, {"error": "As senhas não coincidem."})
+                return
+            authenticated_hash = hash_password(password)
             try:
                 with connect_db() as db:
                     if not db.execute(
@@ -7005,7 +7257,7 @@ class FutScoresHandler(BaseHTTPRequestHandler):
                         INSERT INTO users(name, email, password_hash, team, phone, pix_key)
                         VALUES (?, ?, ?, ?, ?, ?) RETURNING id
                         """,
-                        (name, email, hash_password(password), team, phone, pix_key),
+                        (name, email, authenticated_hash, team, phone, pix_key),
                     )
                     user_id = cursor.fetchone()[0]
                     accepted_at = datetime.now(timezone.utc).isoformat()
@@ -7040,12 +7292,16 @@ class FutScoresHandler(BaseHTTPRequestHandler):
                     self._send(HTTPStatus.FORBIDDEN, {"error": "Esta conta foi bloqueada pelo administrador."})
                     return
                 user_id = user["id"]
+                authenticated_hash = user["password_hash"]
 
         token = secrets.token_urlsafe(32)
         expires_at = int(time.time()) + SESSION_SECONDS
         with connect_db() as db:
+            user = locked_auth_user(db, user_id)
+            if not user or user["is_blocked"] or not hmac.compare_digest(user["password_hash"], authenticated_hash):
+                self._send(HTTPStatus.UNAUTHORIZED, {"error": "E-mail ou senha incorretos. Entre novamente."})
+                return
             db.execute("INSERT INTO sessions(token, user_id, expires_at) VALUES (?, ?, ?)", (token, user_id, expires_at))
-            user = db.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
         self._send(
             HTTPStatus.OK,
             {"user": public_user(user)},
