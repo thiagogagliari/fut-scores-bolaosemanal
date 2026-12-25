@@ -39,6 +39,8 @@ async function api(path, options = {}) {
     const error = new Error(payload.error || "Não foi possível concluir a solicitação.");
     error.status = response.status;
     error.code = payload.code;
+    error.availability = payload.availability;
+    error.conversation = payload.conversation;
     throw error;
   }
   return payload;
@@ -436,12 +438,19 @@ function teamCrest(team, className = "team-badge") {
     </svg>`}</span>`;
 }
 
-function toast(message, isError = false) {
+function toast(message, isError = false, action = null) {
   const item = document.createElement("div");
-  item.className = `toast${isError ? " error" : ""}`;
+  item.className = `toast${isError ? " error" : ""}${action ? " toast-action" : ""}`;
   item.textContent = message;
+  if (action) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = action.label || "Abrir";
+    button.addEventListener("click", () => { item.remove(); void action.run(); });
+    item.append(button);
+  }
   toastRegion.append(item);
-  window.setTimeout(() => item.remove(), 3600);
+  window.setTimeout(() => item.remove(), action ? 8000 : 3600);
 }
 
 function showMatchReminderNotifications(notifications, roundId = state.data.round.id) {
@@ -615,7 +624,7 @@ function renderPublicDetail() {
   const prizeRows = (detail.positionPrizes || []).map((prize) => `<span>${prize.place}º lugar<strong>${formatCurrency(prize.amountCents || 0)}</strong></span>`).join("");
   const roundOptions = rounds.map((round) => `<option value="${round.number || 1}" ${String(state.publicDetailRound) === String(round.number || 1) ? "selected" : ""}>${escapeText(round.name)}</option>`).join("");
   app.innerHTML = `<header class="public-header"><a class="brand" href="/" ${state.loggedDetail ? 'data-logged-detail-home' : 'data-public-home'}>FUT<span>//</span>SCORES</a>
-    ${state.loggedDetail ? `<div class="public-header-actions"><span class="logged-detail-user">${escapeText(state.user?.name || "Minha conta")}</span></div>` : `<div class="public-header-actions"><button class="public-login-link" type="button" data-public-auth="login">Entrar</button><button class="primary-button public-register-link" type="button" data-public-auth="register">Criar conta</button></div>`}</header>
+    ${state.loggedDetail ? `<div class="public-header-actions">${renderGlobalNoticeBell()}<span class="logged-detail-user">${escapeText(state.user?.name || "Minha conta")}</span></div>` : `<div class="public-header-actions"><button class="public-login-link" type="button" data-public-auth="login">Entrar</button><button class="primary-button public-register-link" type="button" data-public-auth="register">Criar conta</button></div>`}</header>
     <main class="public-home page-wrap public-detail-page${state.loggedDetail ? " logged-public-detail" : ""}">
       <button type="button" class="auth-back-home" ${state.loggedDetail ? 'data-logged-detail-home' : 'data-public-home'}>← ${state.loggedDetail ? "Voltar aos bolões" : "Voltar aos bolões"}</button>
       <section class="public-detail-hero">${detail.logoDataUrl ? `<img class="public-pool-detail-logo" src="${escapeText(detail.logoDataUrl)}" alt="Logo de ${escapeText(detail.name)}">` : ""}<p class="eyebrow">${detail.status === "finished" ? "Bolão encerrado" : "Bolão disponível"}</p><h1>${escapeText(detail.name)}${detail.kind === "competition" ? ` · ${escapeText(detail.season)}` : ""}</h1>
@@ -631,6 +640,7 @@ function renderPublicDetail() {
   app.querySelectorAll("[data-public-auth]").forEach((button) => button.addEventListener("click", () => { state.register = button.dataset.publicAuth === "register"; state.authVisible = true; renderAuth(); }));
   app.querySelectorAll("[data-public-detail-tab]").forEach((button) => button.addEventListener("click", () => { state.publicDetailTab = button.dataset.publicDetailTab; renderPublicDetail(); }));
   app.querySelector("#public-round-select")?.addEventListener("change", (event) => { state.publicDetailRound = event.target.value; renderPublicDetail(); });
+  if(state.loggedDetail) bindGlobalNoticeEvents();
   startMatchClockTimer(false);
 }
 
@@ -2517,12 +2527,14 @@ function supportContext() {
   if (!state.user) return null;
   if (!supportSession || supportSession.owner !== state.user.id || supportSession.role !== state.user.role) {
     supportSession = {
-      owner: state.user.id, role: state.user.role, unread: Number(state.data?.supportUnreadCount || 0),
+      owner: state.user.id, role: state.user.role, unread: Number(state.user.role==="admin" && state.adminData?.adminNotifications ? state.adminData.adminNotifications.support?.length || 0 : state.data?.supportUnreadCount || 0),
+      latestUnreadId: Number(state.data?.supportLatestUnreadId || 0), adminNotifications:state.user.role==="admin" ? state.adminData?.adminNotifications || null : null,
+      conversation:null, lifecycleBusy:false, inboxFilter:"open",
       selected: null, participant: null, messages: [], lastFetchedId: 0, older: false, loaded: false, threadError: "",
       inbox: [], inboxLoaded: false, inboxError: "", query: "", page: 1, moreInbox: false,
       inboxSerial: 0, threadSerial: 0, inboxBusy: false, threadBusy: false,
       drafts: new Map(), topic: SUPPORT_TOPICS[0], mobileChat: false, lastInboxAt: 0, lastStatusAt: Date.now(),
-      sending: false, statusBusy: false, readBusy: false,
+      sending: false, statusBusy: false, readBusy: false, availability: null, agentAliases: null, receiptCursor: 0,
     };
   }
   return supportSession;
@@ -2543,10 +2555,13 @@ function supportBadge(scope = "support", count = supportUnread()) {
   return `<span class="notice-badge support-unread-badge" data-support-badge="${scope}" aria-hidden="true"${total ? "" : " hidden"}>${total > 99 ? "99+" : total}</span>`;
 }
 
-function updateSupportUnread(count, notify = false) {
+function updateSupportUnread(count, notify = false, latestId = undefined) {
   const ctx = supportContext();
   if (!ctx || !Number.isFinite(Number(count))) return;
   const previous = ctx.unread;
+  const hasId = latestId !== undefined && Number.isFinite(Number(latestId));
+  const isNew = hasId ? Number(latestId) > ctx.latestUnreadId : Number(count) > previous;
+  if (hasId) ctx.latestUnreadId = Math.max(ctx.latestUnreadId,Number(latestId));
   ctx.unread = Math.max(0, Number(count));
   if (state.data) state.data.supportUnreadCount = ctx.unread;
   for (const badge of app.querySelectorAll("[data-support-badge]")) {
@@ -2559,7 +2574,119 @@ function updateSupportUnread(count, notify = false) {
       button.setAttribute("aria-label", total ? `${label} · ${total} ${total === 1 ? "aviso pendente" : "avisos pendentes"}` : label);
     }
   }
-  if (notify && state.tab !== "support" && ctx.unread > previous) toast(ctx.role === "admin" ? "Você recebeu uma nova mensagem no suporte." : "A administração enviou uma mensagem no suporte.");
+  updateGlobalNoticeDOM();
+  if (notify && state.tab !== "support" && ctx.unread > 0 && isNew && ctx.role !== "admin") {
+    toast("O atendimento FUTSCORES respondeu sua mensagem.", false, {label:"Ver conversa",run:()=>openSupportFromNotice()});
+  } else if (notify && state.tab !== "support" && ctx.role === "admin" && !ctx.adminNotifications && ctx.unread > previous) {
+    toast("Você recebeu uma nova mensagem no suporte.",false,{label:"Abrir suporte",run:()=>openSupportFromNotice()});
+  }
+}
+
+// Global, session-scoped notices; no financial details or private chat text in this snapshot.
+const ADMIN_NOTICE_TYPES = [
+  ["deposits","Depósitos Pix","Novo depósito Pix aguardando aprovação.","wallet","deposits"],
+  ["withdrawals","Pedidos de saque","Novo pedido de saque.","wallet","withdrawals"],
+  ["weekly","Inscrições semanais","Novo participante aguardando confirmação no bolão semanal.","rounds","participants"],
+  ["seasons","Inscrições de temporada","Novo pedido de inscrição em campeonato.","competitions",""],
+  ["support","Mensagens de suporte","Nova mensagem no suporte.","support",""],
+];
+const noticeBellIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 8-3 9h18c0-1-3-2-3-9m-8 12a2 2 0 0 0 4 0"/></svg>';
+
+function adminNoticeCount(key) {
+  const snapshot = supportContext()?.adminNotifications;
+  if (key === "support") return supportUnread();
+  return snapshot ? (snapshot[key] || []).length : 0;
+}
+function globalNoticeCount() {
+  return state.user?.role === "admin" ? ADMIN_NOTICE_TYPES.reduce((total,[key])=>total+adminNoticeCount(key),0) : supportUnread();
+}
+function noticeCountLabel(count) { return count > 99 ? "99+" : String(count); }
+function renderGlobalNoticeBell() {
+  const count = globalNoticeCount();
+  const badge = `<span class="global-notice-badge" data-global-notice-badge${count ? "" : " hidden"}>${noticeCountLabel(count)}</span>`;
+  if (state.user?.role !== "admin") return `<button class="global-notice-bell" type="button" data-global-support aria-label="Mensagens do suporte${count ? " · "+count+" não lidas" : ""}" title="Mensagens do suporte">${noticeBellIcon}${badge}</button>`;
+  return `<details class="global-notice-center"><summary class="global-notice-bell" aria-label="Notificações da administração${count ? " · "+count+" pendências" : ""}" title="Notificações">${noticeBellIcon}${badge}</summary><section class="global-notice-panel"><h2>Notificações</h2><p>Pendências de todas as temporadas</p>${ADMIN_NOTICE_TYPES.map(([key,label])=>`<button type="button" data-admin-notice-target="${key}" class="global-notice-row"><span>${label}</span><strong data-admin-notice-count="${key}">${adminNoticeCount(key)}</strong><span aria-hidden="true">›</span></button>`).join("")}<button type="button" class="member-action global-notice-refresh" data-global-notice-refresh>Atualizar avisos</button></section></details>`;
+}
+function updateGlobalNoticeDOM() {
+  if (!state.user) return;
+  const count = globalNoticeCount();
+  for (const badge of app.querySelectorAll("[data-global-notice-badge]")) {
+    badge.hidden = !count; badge.textContent = noticeCountLabel(count);
+    badge.closest?.("button,summary")?.setAttribute("aria-label",state.user.role==="admin" ? `Notificações administrativas · ${count} pendências` : `Mensagens do suporte · ${count} não lidas`);
+  }
+  if (state.user.role === "admin") for (const el of app.querySelectorAll("[data-admin-notice-count]")) {
+    const value = adminNoticeCount(el.dataset.adminNoticeCount);
+    el.textContent = String(value);
+    el.closest?.(".admin-pending-card")?.classList.toggle("has-pending",value>0);
+  }
+}
+function updateAdminNotifications(ctx, snapshot, notify = true) {
+  if (ctx !== supportSession || ctx.role !== "admin" || !snapshot || typeof snapshot !== "object") return;
+  const previous = ctx.adminNotifications;
+  const current = {};
+  const newly = [];
+  for (const [key,label,message] of ADMIN_NOTICE_TYPES) {
+    current[key] = Array.isArray(snapshot[key]) ? [...new Set(snapshot[key].map(String))] : [];
+    // First snapshot is a baseline; outstanding work remains visible in the bell.
+    if (previous && notify) {
+      const seen = new Set(previous[key] || []);
+      if (current[key].some(id=>!seen.has(id))) newly.push({key,label,message});
+    }
+  }
+  ctx.adminNotifications = current;
+  updateGlobalNoticeDOM();
+  if (newly.length === 1) {
+    const entry = newly[0];
+    toast(entry.message,false,{label:"Consultar",run:()=>openAdminNotice(entry.key)});
+  } else if (newly.length > 1) {
+    toast("Novas pendências: "+newly.map(entry=>entry.label).join(" · "),false,{label:"Ver avisos",run:()=>app.querySelector(".global-notice-center")?.setAttribute("open","")});
+  }
+}
+async function openSupportFromNotice() {
+  if (!state.user) return;
+  if (state.tab === "picks" && hasUnsubmittedPicks()) {
+    toast("Conclua o salvamento dos palpites antes de abrir o suporte."); return;
+  }
+  state.loggedDetail = false; state.publicDetail = null;
+  if (state.user.role === "admin") {
+    const ctx = supportContext();
+    ctx.inboxFilter="open"; ctx.query=""; ctx.page=1;
+    ctx.selected=null;ctx.participant=null;ctx.mobileChat=false;ctx.messages=[];ctx.loaded=false;ctx.older=false;
+    ctx.lastFetchedId=0;ctx.receiptCursor=0;ctx.conversation=null;ctx.lifecycleBusy=false;ctx.threadSerial++;ctx.threadBusy=false;
+  }
+  await selectTab("support");
+}
+async function openAdminNotice(key) {
+  const type = ADMIN_NOTICE_TYPES.find(row=>row[0]===key);
+  if (!type || state.user?.role !== "admin") return;
+  if (key === "support") return openSupportFromNotice();
+  const [, , , section, anchor] = type;
+  state.adminSection = section;
+  state.loggedDetail=false;
+  if (key === "weekly") {
+    state.selectedAdminCompetition="weekly";
+    const first= supportContext()?.adminNotifications?.weekly?.[0];
+    if (first) state.selectedAdminRound=Number(first.split(":")[0]);
+  }
+  await selectTab("admin");
+  if (state.tab === "admin") {
+    if (key === "weekly") {
+      const first=supportContext()?.adminNotifications?.weekly?.[0];
+      const rid=first ? Number(first.split(":")[0]) : null;
+      if (rid && state.adminData?.rounds?.some(round=>round.id===rid)) {
+        state.selectedAdminCompetition="weekly";state.selectedAdminRound=rid;renderApp();
+      }
+    }
+    await selectAdminSection(section,true,anchor);
+  }
+}
+function bindGlobalNoticeEvents() {
+  app.querySelectorAll("[data-global-support]").forEach(button=>button.addEventListener("click",()=>void openSupportFromNotice()));
+  app.querySelectorAll("[data-admin-notice-target]").forEach(button=>button.addEventListener("click",()=>{
+    app.querySelector(".global-notice-center")?.removeAttribute("open");
+    void openAdminNotice(button.dataset.adminNoticeTarget);
+  }));
+  app.querySelectorAll("[data-global-notice-refresh]").forEach(button=>button.addEventListener("click",()=>void pollSupport(true)));
 }
 
 const supportIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5H5l1.5-4A7.5 7.5 0 1 1 20 11.5Z"/><path d="M9 10h6m-6 4h4"/></svg>';
@@ -2571,7 +2698,7 @@ function supportWhatsAppUrl(topic) {
 }
 
 function renderSupportShortcut() {
-  return `<button class="account-notices-shortcut support-shortcut" type="button" data-tab="support"><span class="notice-shortcut-icon" aria-hidden="true">${supportIcon}</span><span><strong>Central de suporte</strong><small>${state.user.role === "admin" ? "Atenda e converse com os participantes" : "Converse com a administração pelo chat ou WhatsApp"}</small></span>${supportBadge()}<span class="notice-shortcut-arrow" aria-hidden="true">›</span></button>`;
+  return `<button class="account-notices-shortcut support-shortcut" type="button" data-tab="support"><span class="notice-shortcut-icon" aria-hidden="true">${supportIcon}</span><span><strong>Central de suporte</strong><small>${state.user.role === "admin" ? "Atenda e converse com os participantes" : "Abra o chat de atendimento do FUTSCORES"}</small></span>${supportBadge()}<span class="notice-shortcut-arrow" aria-hidden="true">›</span></button>`;
 }
 
 function supportPath(ctx) {
@@ -2580,7 +2707,7 @@ function supportPath(ctx) {
 
 function supportDraft(ctx) {
   const key = ctx.role === "admin" ? ctx.selected : ctx.owner;
-  if (!ctx.drafts.has(key)) ctx.drafts.set(key, {message:"", topic:ctx.topic, attempt:null});
+  if (!ctx.drafts.has(key)) ctx.drafts.set(key, {message:"", topic:ctx.topic, agentAlias:"", attempt:null});
   return ctx.drafts.get(key);
 }
 
@@ -2595,23 +2722,150 @@ function renderSupportInboxBody(ctx) {
   return `<div class="support-inbox-list">${ctx.inbox.map(thread => `<button type="button" class="support-thread-item${Number(ctx.selected) === Number(thread.userId) ? " active" : ""}" data-support-user="${Number(thread.userId)}">
     <span class="support-thread-avatar" aria-hidden="true">${escapeText(initials(thread.name || "U"))}</span>
     <span class="support-thread-copy"><strong>${escapeText(thread.name)}</strong><small>${escapeText(thread.email)}</small>
-      <span>${thread.lastId ? escapeText((thread.senderRole === "admin" ? "Você: " : "") + (thread.preview || "")) : "Iniciar conversa"}${thread.blocked ? " · Conta bloqueada" : ""}</span></span>
+      <span class="support-thread-status${thread.status==="closed"?" closed":""}">${thread.status==="closed"?"Encerrado":"Aberto"}</span><span>${thread.lastId ? escapeText((thread.senderRole === "admin" ? "Você: " : "") + (thread.preview || "")) : "Iniciar conversa"}${thread.blocked ? " · Conta bloqueada" : ""}</span></span>
     ${thread.unreadCount ? renderNoticeBadge(Number(thread.unreadCount)) : ""}
   </button>`).join("")}</div>
   <div class="support-pagination"><button class="member-action" type="button" data-support-page="${ctx.page-1}"${ctx.page<=1?" disabled":""}>Anterior</button><span>Página ${ctx.page}</span><button class="member-action" type="button" data-support-page="${ctx.page+1}"${!ctx.moreInbox?" disabled":""}>Próxima</button></div>`;
 }
 
+function supportOpeningText(value) {
+  if (!value) return "às 06h";
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return "às 06h";
+  const day = new Intl.DateTimeFormat("pt-BR", {day:"2-digit", month:"2-digit", year:"numeric", timeZone:"America/Sao_Paulo"}).format(date);
+  return `${day} às 06h`;
+}
+
+function renderSupportAvailability(ctx) {
+  const hours = ctx.availability;
+  const open = hours?.open;
+  const title = open === true ? "Horário de atendimento aberto" : open === false ? "Fora do horário de atendimento" : "Horário de atendimento";
+  let detail = "Todos os dias, das 06h às 18h · horário de Brasília.";
+  if (open === false) {
+    detail += ctx.role === "admin"
+      ? ` Novas respostas a partir de ${supportOpeningText(hours.nextOpeningAt)}.`
+      : ` Envie sua mensagem agora. Um atendente dará continuidade a partir de ${supportOpeningText(hours.nextOpeningAt)}.`;
+  }
+  return `<div class="support-hours${open === false ? " closed" : open === true ? " open" : ""}"><span class="support-hours-dot" aria-hidden="true"></span><div><strong>${title}</strong><p>${escapeText(detail)}</p></div></div>`;
+}
+
+function updateSupportAvailability(ctx, hours) {
+  if (supportSession !== ctx || !hours || typeof hours.open !== "boolean") return;
+  // An older simultaneous inbox/thread request must not override a newer status.
+  if (ctx.availability?.serverNow && hours.serverNow &&
+      Date.parse(hours.serverNow) < Date.parse(ctx.availability.serverNow)) return;
+  const changed = ctx.availability?.open !== hours.open ||
+    ctx.availability?.nextOpeningAt !== hours.nextOpeningAt;
+  ctx.availability = hours;
+  if (state.tab !== "support") return;
+  if (changed) {
+    const host = app.querySelector("[data-support-hours]");
+    if (host) host.innerHTML = renderSupportAvailability(ctx);
+  }
+  syncSupportSubmit(ctx);
+}
+
+function renderSupportAliasOptions(ctx, value) {
+  const groups = ctx.agentAliases;
+  if (!groups) return '<option value="">Selecionando identificação…</option>';
+  const options = (names) => (names || []).map(name => `<option value="${escapeText(name)}"${value === name ? " selected" : ""}>${escapeText(name)}</option>`).join("");
+  return `<option value="">Escolha um nome de atendimento</option><optgroup label="Nomes masculinos">${options(groups.male)}</optgroup><optgroup label="Nomes femininos">${options(groups.female)}</optgroup>`;
+}
+
+function updateSupportAgentAliases(ctx, data) {
+  if (ctx.role !== "admin" || !data.agentAliases) return;
+  ctx.agentAliases = data.agentAliases;
+  const draft = supportDraft(ctx);
+  const available = [...(ctx.agentAliases.male || []), ...(ctx.agentAliases.female || [])];
+  if (!available.includes(draft.agentAlias)) draft.agentAlias = available.includes(data.suggestedAgentAlias) ? data.suggestedAgentAlias : available[0] || "";
+  const select = app.querySelector("[data-support-agent]");
+  if (select && (!select.dataset.aliasesReady || select.value !== draft.agentAlias)) {
+    select.innerHTML = renderSupportAliasOptions(ctx, draft.agentAlias);
+    select.value = draft.agentAlias;
+    select.disabled = false;
+    select.dataset.aliasesReady = "1";
+  }
+}
+
+function renderSupportReceipt(message) {
+  const viewed = Boolean(message.readAt);
+  const viewedAt = viewed ? formatNoticeDate(message.readAt) : "";
+  const label = viewed ? "Visualizada" : "Enviada";
+  const title = viewed && viewedAt ? `Visualizada em ${viewedAt}` : label;
+  return `<span class="support-receipt${viewed ? " viewed" : ""}" title="${escapeText(title)}" aria-label="${escapeText(title)}"><svg viewBox="0 0 22 16" focusable="false" aria-hidden="true"><path d="m2 8 4 4 9-9"/>${viewed ? '<path d="m10 10 2 2 9-9"/>' : ""}</svg><span>${label}</span></span>`;
+}
+
+function supportReceiptIds(ctx) {
+  const pending = ctx.messages.filter(message => message.senderRole === ctx.role && !message.readAt).map(message => Number(message.id));
+  if (!pending.length) { ctx.receiptCursor = 0; return []; }
+  const later = pending.filter(id => id > ctx.receiptCursor);
+  const earlier = pending.filter(id => id <= ctx.receiptCursor);
+  const selected = [...later,...earlier].slice(0,40);
+  ctx.receiptCursor = selected[selected.length-1];
+  return selected;
+}
+
 function renderSupportMessages(ctx) {
   if (ctx.threadError && !ctx.loaded) return `<p class="support-error" role="alert">${escapeText(ctx.threadError)}</p>`;
   if (!ctx.loaded) return '<p class="empty-note">Carregando mensagens…</p>';
-  if (!ctx.messages.length) return '<div class="support-empty-chat"><span class="support-empty-icon">'+supportIcon+'</span><strong>Inicie uma conversa</strong><p>Conte como podemos ajudar. A administração responderá assim que possível.</p></div>';
+  if (!ctx.messages.length) return '<div class="support-empty-chat"><span class="support-empty-icon">'+supportIcon+'</span><strong>Inicie uma conversa</strong><p>Envie sua dúvida pelo chat. A administração responderá no horário de atendimento.</p></div>';
+  const openings = new Set();
   return ctx.messages.map(message => {
     const mine = message.senderRole === ctx.role;
+    const alias = message.senderRole === "admin" && message.agentAlias ? message.agentAlias : "";
+    const author = mine ? (alias ? "Você · " + alias : "Você") :
+      ctx.role === "admin" ? ctx.participant?.name || "Participante" : alias || "Administração FUTSCORES";
+    const notice = message.senderRole === "player" && message.nextServiceAt && !openings.has(message.nextServiceAt);
+    if (notice) openings.add(message.nextServiceAt);
     return `<article class="support-message${mine ? " mine" : " received"}" data-support-message-id="${Number(message.id)}">
-      <div class="support-message-meta"><strong>${mine ? "Você" : ctx.role === "admin" ? escapeText(ctx.participant?.name || "Participante") : "Administração FUTSCORES"}</strong><span>${escapeText(message.topic)}</span></div>
-      <p>${escapeText(message.message)}</p><time>${escapeText(formatNoticeDate(message.createdAt))}</time>
-    </article>`;
+      <div class="support-message-meta"><strong>${escapeText(author)}</strong>${alias ? '<span class="support-alias-label">Pseudônimo de atendimento</span>' : ""}<span>${escapeText(message.topic)}</span></div>
+      <p>${escapeText(message.message)}</p><div class="support-message-footer"><time>${escapeText(formatNoticeDate(message.createdAt))}</time>${mine ? renderSupportReceipt(message) : ""}</div>
+    </article>${notice ? `<div class="support-system-note"><strong>Aviso automático · FUTSCORES</strong><span>${ctx.role === "admin" ? "Mensagem recebida fora do horário. Atendimento a partir de " : "Sua mensagem foi recebida fora do horário de atendimento. Um atendente dará continuidade a partir de "}${escapeText(supportOpeningText(message.nextServiceAt))} (horário de Brasília).</span></div>` : ""}`;
   }).join("");
+}
+
+function renderSupportConversationStatus(ctx) {
+  const status=ctx.conversation;
+  if (!status) return "";
+  const closed=status.status==="closed";
+  const hasMessages=ctx.messages.length>0;
+  return `<div class="support-conversation-state${closed?" closed":""}"><div><strong>${closed?"Atendimento encerrado":"Atendimento aberto"}</strong><small>${closed ? escapeText("Encerrado em "+formatNoticeDate(status.closedAt)+(ctx.role==="player"?". Se precisar, envie outra mensagem para reabrir.":". Histórico preservado.")) : "Histórico privado entre participante e administração."}</small></div>${ctx.role==="admin"&&hasMessages?`<button type="button" class="member-action" data-support-lifecycle="${closed?"reopen":"close"}"${ctx.lifecycleBusy?" disabled":""}>${closed?"Reabrir atendimento":"Encerrar atendimento"}</button>`:""}</div>`;
+}
+function syncSupportSubmit(ctx) {
+  const button=app.querySelector("[data-support-compose] button[type=submit]");
+  if (!button) return;
+  const closed=ctx.conversation?.status==="closed";
+  button.disabled=ctx.sending||ctx.lifecycleBusy||(ctx.role==="admin"&&(ctx.availability?.open===false||closed));
+  const label=app.querySelector("[data-support-send-label]");
+  if(label) label.textContent=closed&&ctx.role==="player"?"Reabrir e enviar":"Enviar mensagem";
+}
+function updateSupportConversation(ctx, status, force=false) {
+  if (supportSession!==ctx || !status || !["open","closed"].includes(status.status) || (!force && Number(status.revision)<Number(ctx.conversation?.revision||0))) return;
+  const changed=!ctx.conversation||ctx.conversation.revision!==status.revision||ctx.conversation.status!==status.status;
+  ctx.conversation=status;
+  if (state.tab!=="support") return;
+  if (changed||force) {
+    const host=app.querySelector("[data-support-conversation-state]");
+    if (host) {host.innerHTML=renderSupportConversationStatus(ctx);bindSupportLifecycle(ctx);}
+  }
+  syncSupportSubmit(ctx);
+}
+function bindSupportLifecycle(ctx) {
+  app.querySelector("[data-support-lifecycle]")?.addEventListener("click",async event=>{
+    if(ctx.role!=="admin"||ctx.lifecycleBusy||ctx.sending||!ctx.selected||!ctx.conversation)return;
+    const action=event.currentTarget.dataset.supportLifecycle;
+    if(action==="close"&&!window.confirm("Encerrar este atendimento? O histórico permanecerá disponível."))return;
+    const serial=ctx.threadSerial,path=supportPath(ctx);
+    ctx.lifecycleBusy=true; event.currentTarget.disabled=true;syncSupportSubmit(ctx);
+    try {
+      const result=await api(path+"/"+action,{method:"POST",body:JSON.stringify({lastId:Math.max(0,...ctx.messages.map(m=>Number(m.id))),revision:ctx.conversation.revision})});
+      if(supportSession===ctx&&ctx.threadSerial===serial){updateSupportConversation(ctx,result.conversation);toast(action==="close"?"Atendimento encerrado.":"Atendimento reaberto.");void loadSupportInbox(true);}
+    } catch(error) {
+      if(!supportUnauthorized(error,ctx)&&supportSession===ctx&&ctx.threadSerial===serial){toast(error.message,true);void loadSupportThread("after");}
+    } finally {
+      if(supportSession===ctx&&ctx.threadSerial===serial){ctx.lifecycleBusy=false;updateSupportConversation(ctx,ctx.conversation,true);}
+    }
+  });
 }
 
 function renderSupport() {
@@ -2621,27 +2875,31 @@ function renderSupport() {
   const draft = supportDraft(ctx);
   const inbox = admin ? `<aside class="panel support-inbox"><div class="support-inbox-heading"><h2>Conversas</h2><button class="member-action" type="button" data-support-refresh>Atualizar</button></div>
     <form class="support-search" data-support-search><label class="visually-hidden" for="support-search-input">Buscar participante</label><input id="support-search-input" name="q" type="search" maxlength="100" placeholder="Nome ou e-mail" value="${escapeText(ctx.query)}"><button class="member-action" type="submit">Buscar</button></form>
+    <label class="support-filter-label">Situação<select data-support-filter><option value="open"${ctx.inboxFilter==="open"?" selected":""}>Abertos</option><option value="closed"${ctx.inboxFilter==="closed"?" selected":""}>Encerrados</option><option value="all"${ctx.inboxFilter==="all"?" selected":""}>Todos</option></select></label>
     <div data-support-inbox-body>${renderSupportInboxBody(ctx)}</div></aside>` : "";
   const chat = selected ? `<section class="panel support-chat" aria-label="Conversa privada">
     <div class="support-chat-heading">
       ${admin ? '<button class="member-action support-back-inbox" type="button" data-support-back>← Conversas</button>' : ""}
       <span class="support-chat-icon" aria-hidden="true">${supportIcon}</span>
-      <div><h2>${admin ? escapeText(ctx.participant?.name || "Participante") : "FUTSCORES · Atendimento"}</h2><span>${admin ? escapeText(ctx.participant?.email || "") : "Conversa privada com a administração"}</span></div>
+      <div><h2>${admin ? escapeText(ctx.participant?.name || "Participante") : "Chat FUTSCORES"}</h2><span>${admin ? escapeText(ctx.participant?.email || "") : "Canal principal · conversa privada com a administração"}</span></div>
       <button class="member-action" type="button" data-support-refresh>Atualizar</button>
     </div>
+    <div data-support-conversation-state>${renderSupportConversationStatus(ctx)}</div>
     <div class="support-chat-history" data-support-scroll role="log" aria-label="Histórico de mensagens" aria-live="polite"><button class="member-action support-older" type="button" data-support-older${ctx.older ? "" : " hidden"}>Carregar mensagens anteriores</button><div class="support-message-list" data-support-messages>${renderSupportMessages(ctx)}</div></div>
     <p class="support-error support-thread-feedback" data-support-thread-error role="status"${ctx.threadError && ctx.loaded ? "" : " hidden"}>${escapeText(ctx.threadError)}</p>
     <form class="support-compose" data-support-compose>
+      ${admin ? `<label class="support-agent-label">Nome de atendimento (pseudônimo)<select name="agentAlias" data-support-agent${ctx.agentAliases ? ' data-aliases-ready="1"' : " disabled"}>${renderSupportAliasOptions(ctx,draft.agentAlias)}</select></label>` : ""}
       <label class="support-topic-label">Assunto<select name="topic" data-support-topic>${supportTopicOptions(draft.topic)}</select></label>
       <label class="support-message-label">Mensagem<textarea name="message" rows="3" maxlength="2000" required placeholder="Escreva sua mensagem…">${escapeText(draft.message)}</textarea></label>
-      <div class="support-compose-footer"><small>Não envie senhas, códigos de acesso ou dados bancários completos.</small><button class="save-button" type="submit"${ctx.sending ? " disabled" : ""}>Enviar mensagem <span aria-hidden="true">↑</span></button></div>
+      <div class="support-compose-footer"><small>Não envie senhas, códigos de acesso ou dados bancários completos.</small><button class="save-button" type="submit"${ctx.sending || ctx.lifecycleBusy || (admin && (ctx.availability?.open === false || ctx.conversation?.status === "closed")) ? " disabled" : ""}><span data-support-send-label>${!admin && ctx.conversation?.status==="closed"?"Reabrir e enviar":"Enviar mensagem"}</span> <span aria-hidden="true">↑</span></button></div>
     </form>
   </section>` : '<section class="panel support-chat support-no-selection"><div class="support-empty-chat"><span class="support-empty-icon">'+supportIcon+'</span><strong>Selecione uma conversa</strong><p>Ou pesquise um participante para iniciar o atendimento.</p></div></section>';
   return `<section class="support-page">
     ${admin ? '<button class="auth-back-home support-return" type="button" data-tab="admin">← Voltar à administração</button>' : renderAccountNavigation("support")}
     <div class="support-heading"><div><h1>Central de suporte</h1><p>${admin ? "Converse com os participantes de todas as temporadas." : "Precisa de ajuda com sua conta ou com um bolão? Fale conosco."}</p></div>${supportBadge()}</div>
-    ${admin ? "" : `<aside class="panel support-whatsapp"><div class="support-whatsapp-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M20.5 11.7A8.5 8.5 0 0 1 7.6 19L3 20.5l1.5-4.6a8.5 8.5 0 1 1 16-4.2Z"/><path d="M8 8c0 4 4 8 8 8l1.2-2.2-3-1.4-1.3 1c-1.4-.6-2.6-1.8-3.2-3.2l1-1.4-1.4-2.8L8 8Z"/></svg></div><div><h2>Atendimento via WhatsApp</h2><p>Responderemos assim que possível.</p><label class="support-whatsapp-topic">Assunto do atendimento<select data-support-whatsapp-topic>${supportTopicOptions(draft.topic)}</select></label></div><a class="primary-button support-whatsapp-action" data-support-whatsapp href="${escapeText(supportWhatsAppUrl(draft.topic))}" target="_blank" rel="noopener noreferrer">Abrir WhatsApp ↗</a></aside>`}
+    <div data-support-hours>${renderSupportAvailability(ctx)}</div>
     <div class="support-layout${admin ? " support-admin-layout" : ""}${ctx.mobileChat ? " support-chat-open" : ""}">${inbox}${chat}</div>
+    ${admin ? "" : `<p class="support-alias-explanation">Os nomes de atendimento são pseudônimos usados pela administração.</p><aside class="panel support-whatsapp"><div class="support-whatsapp-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M20.5 11.7A8.5 8.5 0 0 1 7.6 19L3 20.5l1.5-4.6a8.5 8.5 0 1 1 16-4.2Z"/><path d="M8 8c0 4 4 8 8 8l1.2-2.2-3-1.4-1.3 1c-1.4-.6-2.6-1.8-3.2-3.2l1-1.4-1.4-2.8L8 8Z"/></svg></div><div><h2>Outros canais · WhatsApp</h2><p>Prefira o chat acima para acompanhar o histórico e a visualização das mensagens. Atendimento das 06h às 18h.</p><label class="support-whatsapp-topic">Assunto do atendimento<select data-support-whatsapp-topic>${supportTopicOptions(draft.topic)}</select></label></div><a class="member-action support-whatsapp-action" data-secondary-channel="true" data-support-whatsapp href="${escapeText(supportWhatsAppUrl(draft.topic))}" target="_blank" rel="noopener noreferrer">Abrir WhatsApp ↗</a></aside>`}
   </section>`;
 }
 
@@ -2686,9 +2944,10 @@ async function acknowledgeSupport(ctx) {
     const result = await api(path + "/read", {method:"POST",body:JSON.stringify({ids})});
     if (supportSession !== ctx) return;
     updateSupportUnread(result.unreadCount);
+    updateSupportAvailability(ctx,result.availability);
     if (ctx.threadSerial === serial) {
       const set = new Set(ids);
-      ctx.messages.forEach(m => { if (set.has(m.id)) m.readAt = "read"; });
+      ctx.messages.forEach(m => { if (set.has(m.id)) m.readAt = result.readAt || "read"; });
       if (ctx.role === "admin") {
         const thread = ctx.inbox.find(t => t.userId === ctx.selected);
         if (thread) thread.unreadCount = Math.max(0, thread.unreadCount - ids.length);
@@ -2706,13 +2965,16 @@ async function loadSupportInbox(force = false) {
   ctx.inboxBusy = true;
   ctx.lastInboxAt = Date.now();
   try {
-    const data = await api(`/api/support/inbox?q=${encodeURIComponent(ctx.query)}&page=${ctx.page}`);
+    const data = await api(`/api/support/inbox?q=${encodeURIComponent(ctx.query)}&page=${ctx.page}&status=${encodeURIComponent(ctx.inboxFilter)}`);
     if (supportSession !== ctx || ctx.inboxSerial !== serial || state.tab !== "support") return;
     ctx.inbox = data.threads || [];
     ctx.moreInbox = Boolean(data.hasMore);
     ctx.inboxLoaded = true;
     ctx.inboxError = "";
-    updateSupportUnread(data.unreadCount);
+    updateSupportUnread(data.unreadCount,false,data.latestUnreadId);
+    updateAdminNotifications(ctx,data.adminNotifications);
+    ctx.lastStatusAt=Date.now();
+    updateSupportAvailability(ctx,data.availability);
     refreshSupportInboxDOM(ctx);
   } catch (error) {
     if (supportUnauthorized(error, ctx)) return;
@@ -2728,14 +2990,30 @@ async function loadSupportThread(mode = "after") {
   const serial = ctx.threadSerial;
   if ((!ctx.loaded || !ctx.lastFetchedId) && mode !== "before") mode = "latest";
   if (mode === "before" && (!ctx.older || !ctx.messages.length)) return;
-  const cursor = mode === "before" ? "?before=" + ctx.messages[0].id : mode === "after" && ctx.lastFetchedId ? "?after=" + ctx.lastFetchedId : "";
+  const params = [];
+  if (mode === "before") params.push("before=" + ctx.messages[0].id);
+  else if (mode === "after" && ctx.lastFetchedId) params.push("after=" + ctx.lastFetchedId);
+  const receiptIds = supportReceiptIds(ctx);
+  if (receiptIds.length) params.push("receipts=" + receiptIds.join(","));
+  const cursor = params.length ? "?" + params.join("&") : "";
   ctx.threadBusy = true;
   try {
     const data = await api(path + cursor);
     if (supportSession !== ctx || ctx.threadSerial !== serial || state.tab !== "support") return;
     const incoming = data.messages || [];
     const byId = new Map(ctx.messages.map(m => [m.id,m]));
-    incoming.forEach(m => byId.set(m.id,m));
+    incoming.forEach(m => {
+      const previous = byId.get(m.id);
+      byId.set(m.id, previous?.readAt && !m.readAt ? {...m,readAt:previous.readAt} : m);
+    });
+    let receiptChanged = false;
+    for (const receipt of data.receipts || []) {
+      const message = byId.get(receipt.id);
+      if (message && message.senderRole === ctx.role && receipt.readAt && message.readAt !== receipt.readAt) {
+        message.readAt = receipt.readAt;
+        receiptChanged = true;
+      }
+    }
     ctx.messages = [...byId.values()].sort((a,b) => a.id-b.id);
     if (mode !== "before" && incoming.length) ctx.lastFetchedId = Math.max(ctx.lastFetchedId, incoming[incoming.length-1].id);
     if (mode === "latest" || mode === "before") ctx.older = Boolean(data.hasMore);
@@ -2743,7 +3021,10 @@ async function loadSupportThread(mode = "after") {
     ctx.threadError = "";
     ctx.loaded = true;
     updateSupportUnread(data.unreadCount);
-    if (incoming.length || mode !== "after" || ctx.messages.length === 0) refreshSupportMessageDOM(ctx, mode);
+    updateSupportAvailability(ctx,data.availability);
+    updateSupportAgentAliases(ctx,data);
+    updateSupportConversation(ctx,data.conversation,incoming.length>0);
+    if (incoming.length || receiptChanged || mode !== "after" || ctx.messages.length === 0) refreshSupportMessageDOM(ctx, mode);
     else {
       const feedback = app.querySelector("[data-support-thread-error]");
       if (feedback) feedback.hidden = true;
@@ -2762,8 +3043,8 @@ function bindSupportInbox() {
     if (!thread) return;
     ctx.selected = thread.userId;
     ctx.participant = {id:thread.userId,name:thread.name,email:thread.email};
-    ctx.messages = []; ctx.lastFetchedId = 0; ctx.older = false; ctx.loaded = false; ctx.threadError = "";
-    ctx.threadSerial++; ctx.threadBusy = false; ctx.mobileChat = true;
+    ctx.messages = []; ctx.lastFetchedId = 0; ctx.receiptCursor = 0; ctx.older = false; ctx.loaded = false; ctx.threadError = "";
+    ctx.threadSerial++; ctx.threadBusy = false; ctx.mobileChat = true;ctx.conversation=null;ctx.lifecycleBusy=false;
     renderApp();
     void loadSupportThread("latest");
   }));
@@ -2779,6 +3060,8 @@ function bindSupportEvents() {
   if (state.tab !== "support") return;
   const ctx = supportContext();
   bindSupportInbox();
+  bindSupportLifecycle(ctx);
+  app.querySelector("[data-support-filter]")?.addEventListener("change",event=>{ctx.inboxFilter=event.currentTarget.value;ctx.page=1;void loadSupportInbox(true);});
   app.querySelector("[data-support-search]")?.addEventListener("submit", event => {
     event.preventDefault();
     ctx.query = event.currentTarget.elements.q.value.trim();
@@ -2792,7 +3075,7 @@ function bindSupportEvents() {
   app.querySelector("[data-support-back]")?.addEventListener("click", () => {
     ctx.mobileChat = false;
     ctx.selected = null; ctx.participant = null;
-    ctx.threadSerial++; ctx.threadBusy = false; ctx.messages = []; ctx.lastFetchedId = 0; ctx.older = false; ctx.loaded = false;
+    ctx.threadSerial++; ctx.threadBusy = false; ctx.messages = []; ctx.lastFetchedId = 0; ctx.receiptCursor = 0; ctx.older = false; ctx.loaded = false;ctx.conversation=null;ctx.lifecycleBusy=false;
     renderApp();
     void loadSupportInbox(true);
   });
@@ -2802,6 +3085,8 @@ function bindSupportEvents() {
   const draft = supportDraft(ctx);
   const messageInput = form.elements.message;
   const topicInput = form.elements.topic;
+  const agentInput = form.elements.agentAlias;
+  agentInput?.addEventListener("change", () => { draft.agentAlias = agentInput.value; });
   messageInput.addEventListener("input", () => { draft.message = messageInput.value; });
   const whatsappTopic = app.querySelector("[data-support-whatsapp-topic]");
   const changeTopic = value => {
@@ -2819,18 +3104,21 @@ function bindSupportEvents() {
   if (scroller) scroller.scrollTop = scroller.scrollHeight;
   form.addEventListener("submit", async event => {
     event.preventDefault();
-    if (ctx.sending || !supportPath(ctx)) return;
+    if (ctx.sending || ctx.lifecycleBusy || !supportPath(ctx) || (ctx.role === "admin" && (ctx.availability?.open === false || ctx.conversation?.status==="closed"))) return;
     const message = messageInput.value.trim(), topic = topicInput.value;
+    const agentAlias = ctx.role === "admin" ? (agentInput?.value || draft.agentAlias) : null;
+    if (ctx.role === "admin" && !agentAlias) { toast("Escolha um nome de atendimento.", true); return; }
     if (!message || message.length > 2000 || !SUPPORT_TOPICS.includes(topic)) return;
-    const fingerprint = JSON.stringify([message, topic]);
+    const fingerprint = JSON.stringify([message, topic, agentAlias]);
     if (draft.attempt?.fingerprint !== fingerprint) draft.attempt = {fingerprint, key:crypto.randomUUID()};
     const path = supportPath(ctx), serial = ctx.threadSerial;
     const button = form.querySelector("button[type=submit]");
     ctx.sending = true;
     if (button) button.disabled = true;
     try {
-      const result = await api(path, {method:"POST",body:JSON.stringify({message,topic,requestKey:draft.attempt.key})});
+      const result = await api(path, {method:"POST",body:JSON.stringify({message,topic,requestKey:draft.attempt.key,...(agentAlias ? {agentAlias} : {})})});
       if (supportSession !== ctx) return;
+      updateSupportAvailability(ctx,result.availability);
       if (draft.message.trim() === message && draft.topic === topic) draft.message = "";
       draft.attempt = null;
       if (state.tab === "support" && ctx.threadSerial === serial) {
@@ -2842,40 +3130,51 @@ function bindSupportEvents() {
           ctx.loaded = true;
           refreshSupportMessageDOM(ctx, "sent");
         }
+        updateSupportConversation(ctx,result.conversation,true);
         const activeInput = app.querySelector("[data-support-compose] textarea");
         if (activeInput?.value.trim() === message) activeInput.value = "";
         activeInput?.focus();
         if (!ctx.threadBusy) await loadSupportThread();
         if (ctx.role === "admin") void loadSupportInbox(true);
       }
-      toast("Mensagem enviada.");
-    } catch (error) { if (!supportUnauthorized(error, ctx) && supportSession === ctx) toast(error.message, true); }
+      toast(result.message?.nextServiceAt ? "Mensagem recebida. Retorno a partir de " + supportOpeningText(result.message.nextServiceAt) + "." : "Mensagem enviada.");
+    } catch (error) {
+      if (!supportUnauthorized(error, ctx) && supportSession === ctx) {
+        updateSupportAvailability(ctx,error.availability);
+        if (ctx.threadSerial===serial) updateSupportConversation(ctx,error.conversation);
+        toast(error.message, true);
+      }
+    }
     finally {
       ctx.sending = false;
-      if (button) button.disabled = false;
+      if (button) button.disabled = ctx.role === "admin" && (ctx.availability?.open === false || ctx.conversation?.status==="closed");
       // Navigation may have remounted the compose form while the send ran.
       if (supportSession === ctx && state.tab === "support") {
-        const current = app.querySelector("[data-support-compose] button[type=submit]");
-        if (current) current.disabled = false;
+        syncSupportSubmit(ctx);
       }
     }
   });
 }
 
-async function pollSupport() {
+async function pollSupport(force = false) {
   if (!state.user || document.visibilityState === "hidden") return;
   const ctx = supportContext();
   if (state.tab === "support") {
-    if (ctx.role === "admin" && Date.now() - ctx.lastInboxAt >= 30_000 && !ctx.inboxBusy) void loadSupportInbox();
+    if (ctx.role === "admin" && (force || Date.now() - ctx.lastInboxAt >= 30_000) && !ctx.inboxBusy) void loadSupportInbox();
     await loadSupportThread();
     return;
   }
-  if (ctx.role !== "admin" || ctx.statusBusy || Date.now() - ctx.lastStatusAt < 60_000) return;
+  const interval=30_000;
+  if (ctx.statusBusy || (!force && Date.now() - ctx.lastStatusAt < interval)) return;
   ctx.lastStatusAt = Date.now();
   ctx.statusBusy = true;
   try {
     const result = await api("/api/support/status");
-    if (supportSession === ctx && state.user?.id === ctx.owner) updateSupportUnread(result.unreadCount, true);
+    if (supportSession === ctx && state.user?.id === ctx.owner) {
+      updateSupportUnread(result.unreadCount,true,result.latestUnreadId);
+      updateAdminNotifications(ctx,result.adminNotifications);
+      updateSupportAvailability(ctx,result.availability);
+    }
   } catch (error) { supportUnauthorized(error, ctx); /* Keep the previous badge on a temporary network error. */ }
   finally { ctx.statusBusy = false; }
 }
@@ -2883,6 +3182,7 @@ async function pollSupport() {
 function ensureSupportPolling() {
   if (!supportContext() || supportTimer !== null || typeof window.setInterval !== "function") return;
   supportTimer = window.setInterval(() => void pollSupport(), 15_000);
+
 }
 
 function renderAccountNavigation(section = state.accountSection) {
@@ -3374,10 +3674,18 @@ const adminSections = [
   ["registry", "Cadastros"],
 ];
 
-function fetchAdminData(section = state.adminSection, season = state.adminSeason) {
-  return state.data?.optimized
+async function fetchAdminData(section = state.adminSection, season = state.adminSeason) {
+  const owner=state.user?.id;
+  const data=await (state.data?.optimized
     ? api(`/api/admin?section=${encodeURIComponent(section)}&season=${encodeURIComponent(season || currentUserSeason())}`)
-    : api("/api/admin");
+    : api("/api/admin"));
+  if(state.user?.id===owner && state.user?.role==="admin" && supportSession && data.adminNotifications){
+    const ctx=supportContext();
+    updateSupportUnread(data.adminNotifications.support?.length,false);
+    updateAdminNotifications(ctx,data.adminNotifications);
+    ctx.lastStatusAt=Date.now();
+  }
+  return data;
 }
 
 let adminLoadSerial = 0;
@@ -3747,7 +4055,7 @@ function renderAdmin() {
         <p>Sem pagamento confirmado antes do primeiro jogo válido, ficam fora da disputa e da classificação desta rodada.</p>
         <ul>${unpaidPickers.map((member) => `<li>${escapeText(member.name)} · ${member.pickCount} palpite(s)</li>`).join("")}</ul>
       </div>` : `<p class="payment-alert payment-alert-clear">Nenhum participante com palpites está aguardando confirmação de pagamento.</p>`}
-      ${renderAdminListTools("members", memberList)}
+      <span data-admin-anchor="participants"></span>${renderAdminListTools("members", memberList)}
       ${renderMemberList(memberList.entries, selected, members.length ? "Nenhum participante corresponde à busca." : "Ainda não há participantes cadastrados.")}
     </section>`}` : "";
   const walletMembers = members.filter((member) => !member.is_blocked);
@@ -3771,10 +4079,13 @@ function renderAdmin() {
   const pendingEntries = competitions
     .filter(competition => competition.status === "active" && competition.entryOpen)
     .reduce((total, competition) => total + competition.participants.filter(participant => !participant.paid && !participant.blocked).length, 0);
+  const noticeSnapshot=supportContext()?.adminNotifications;
   const pendingItems = [
-    ["wallet", "deposits", "Depósitos aguardando aprovação", pendingDeposits],
-    ["wallet", "withdrawals", "Saques pendentes ou em processamento", pendingWithdrawals],
-    ["competitions", "", "Inscrições pendentes em temporadas abertas", pendingEntries],
+    ["deposits","Depósitos aguardando aprovação",noticeSnapshot?adminNoticeCount("deposits"):pendingDeposits],
+    ["withdrawals","Saques pendentes ou em processamento",noticeSnapshot?adminNoticeCount("withdrawals"):pendingWithdrawals],
+    ["weekly","Inscrições semanais aguardando aprovação",adminNoticeCount("weekly")],
+    ["seasons","Inscrições pendentes em temporadas abertas",noticeSnapshot?adminNoticeCount("seasons"):pendingEntries],
+    ["support","Mensagens de suporte não lidas",supportUnread()],
   ];
   const overviewPanel = `
     <section class="panel admin-overview-panel">
@@ -3791,7 +4102,7 @@ function renderAdmin() {
     </section>
     <section class="panel admin-overview-panel">
       <div class="panel-heading"><h2>Solicitações pendentes</h2></div>
-      <div class="admin-pending-grid">${pendingItems.map(([section, target, label, count]) => `<button type="button" class="admin-pending-card${count ? " has-pending" : ""}" data-admin-section-target="${section}" data-admin-target-anchor="${target}"><span>${label}</span><strong>${count}</strong><small>Consultar</small></button>`).join("")}</div>
+      <div class="admin-pending-grid">${pendingItems.map(([key,label,count]) => `<button type="button" class="admin-pending-card${count ? " has-pending" : ""}" ${key==="support"?'data-tab="support"':`data-admin-section-target="${ADMIN_NOTICE_TYPES.find(item=>item[0]===key)[3]}" data-admin-target-anchor="${ADMIN_NOTICE_TYPES.find(item=>item[0]===key)[4]}"`}><span>${label}</span><strong data-admin-notice-count="${key}">${count}</strong><small>Consultar</small></button>`).join("")}</div>
     </section>`;
   const teamPanel = `
     <section class="panel admin-round-panel">
@@ -3923,6 +4234,7 @@ function renderApp() {
         </button>`).join("")}
       </nav>
       <div class="header-user">
+        ${renderGlobalNoticeBell()}
         ${!isAdmin ? `<button class="header-wallet-balance" type="button" data-tab="wallet" aria-label="Abrir carteira. Saldo disponível: ${formatCurrency(headerWalletBalance)}" title="Abrir minha carteira">
           <span class="header-wallet-icon" aria-hidden="true"><svg viewBox="0 0 24 24" focusable="false"><rect x="3" y="5" width="18" height="14" rx="2"></rect><path d="M3 9h18m-5 5h2"></path></svg></span>
           <span class="header-wallet-copy"><small>MEU SALDO</small><strong>${formatCurrency(headerWalletBalance)}</strong></span>
@@ -4269,6 +4581,7 @@ function renderApp() {
   });
   if (isAdmin && activeNav === "admin") bindAdminEvents();
   bindSupportEvents();
+  bindGlobalNoticeEvents();
   ensureSupportPolling();
   const readOnlyPoolSection = activeNav === "picks" && hasActivePoolNavigation() && activePoolSection() !== "picks";
   // Consultar placares externos apenas enquanto os cartões de palpites estão visíveis.
@@ -4513,7 +4826,11 @@ async function syncUserState(force = false) {
     const brief = Boolean(state.data?.optimized && !["picks", "ranking"].includes(state.tab));
     const latest = await fetchUserState(requestedRoundId, Boolean(state.data?.optimized), brief);
     if (state.selectedPoolRoundId !== requestedRoundId || state.user?.id !== userId) return;
-    if (latest.supportUnreadCount !== undefined && state.tab !== "support") updateSupportUnread(latest.supportUnreadCount, true);
+    if (latest.supportUnreadCount !== undefined && state.tab !== "support") {
+      const ctx=supportContext();
+      if(ctx) ctx.lastStatusAt=Date.now();
+      updateSupportUnread(latest.supportUnreadCount,true,latest.supportLatestUnreadId);
+    }
     showMatchReminderNotifications(latest.notifications || [], latest.round.id);
     observeWalletActivity(latest.walletActivity || []);
     if (latest.walletBalanceCents !== state.data?.walletBalanceCents ||

@@ -1340,7 +1340,25 @@ def init_database() -> None:
             request_key TEXT NOT NULL,
             created_at TEXT NOT NULL,
             read_at TEXT,
+            agent_alias TEXT,
+            next_service_at TEXT,
             UNIQUE(sender_id, request_key)
+        )""")
+        # Additive migration: retain every existing conversation and read timestamp.
+        if DATABASE_URL:
+            db.execute("ALTER TABLE support_messages ADD COLUMN IF NOT EXISTS agent_alias TEXT")
+            db.execute("ALTER TABLE support_messages ADD COLUMN IF NOT EXISTS next_service_at TEXT")
+        else:
+            support_columns = {row["name"] for row in db.execute("PRAGMA table_info(support_messages)")}
+            if "agent_alias" not in support_columns:
+                db.execute("ALTER TABLE support_messages ADD COLUMN agent_alias TEXT")
+            if "next_service_at" not in support_columns:
+                db.execute("ALTER TABLE support_messages ADD COLUMN next_service_at TEXT")
+        db.execute("""CREATE TABLE IF NOT EXISTS support_conversations (
+            user_id BIGINT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+            closed_at TEXT,
+            closed_by BIGINT REFERENCES users(id) ON DELETE SET NULL,
+            revision BIGINT NOT NULL DEFAULT 0
         )""")
         db.execute("CREATE INDEX IF NOT EXISTS support_thread_order ON support_messages(user_id,id)")
         db.execute("CREATE INDEX IF NOT EXISTS support_unread ON support_messages(sender_role,user_id) WHERE read_at IS NULL")
@@ -3485,18 +3503,117 @@ SUPPORT_TOPICS = ("Cadastro e acesso", "Inscrições e bolões", "Palpites e cla
                   "Depósitos e saques", "Problema técnico", "Outros")
 
 
-def support_unread_count(db: Any, user: Any) -> int:
+# These are expressly display aliases, not a claim that there are 50 employees.
+SUPPORT_AGENT_MALE_ALIASES = (
+    "André Ribeiro", "Bruno Martins", "Caio Nogueira", "Daniel Costa", "Eduardo Lima",
+    "Felipe Rocha", "Gabriel Mendes", "Henrique Almeida", "Igor Duarte", "João Ferreira",
+    "Leonardo Batista", "Lucas Moreira", "Marcelo Azevedo", "Mateus Carvalho", "Nicolas Santos",
+    "Otávio Barbosa", "Pedro Cardoso", "Rafael Vieira", "Renato Gomes", "Ricardo Teixeira",
+    "Samuel Fernandes", "Thiago Pires", "Victor Monteiro", "Vinícius Lopes", "William Oliveira",
+)
+SUPPORT_AGENT_FEMALE_ALIASES = (
+    "Aline Ramos", "Amanda Freitas", "Ana Martins", "Beatriz Nunes", "Bruna Campos",
+    "Camila Ribeiro", "Carolina Melo", "Clara Azevedo", "Daniela Souza", "Eduarda Reis",
+    "Fernanda Costa", "Gabriela Moraes", "Helena Dias", "Isabela Duarte", "Juliana Prado",
+    "Larissa Rocha", "Letícia Gomes", "Luana Torres", "Mariana Lopes", "Natália Mendes",
+    "Patrícia Almeida", "Renata Vieira", "Sabrina Lima", "Sofia Carvalho", "Vanessa Pinto",
+)
+SUPPORT_AGENT_ALIASES = SUPPORT_AGENT_MALE_ALIASES + SUPPORT_AGENT_FEMALE_ALIASES
+
+
+def support_clock() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def support_availability(now: datetime | None = None) -> dict[str, object]:
+    """Daily human-response schedule, based on the server's Brazilian time."""
+    now = now or support_clock()
+    local = now.astimezone(BRAZIL_TIMEZONE)
+    opens = local.replace(hour=6, minute=0, second=0, microsecond=0)
+    closes = local.replace(hour=18, minute=0, second=0, microsecond=0)
+    is_open = opens <= local < closes
+    next_open = None if is_open else (opens if local < opens else opens + timedelta(days=1))
+    return {
+        "open": is_open,
+        "serverNow": now.isoformat(),
+        "nextOpeningAt": next_open.isoformat() if next_open else None,
+        "closesAt": closes.isoformat() if is_open else None,
+    }
+
+
+def support_default_alias(user_id: int) -> str:
+    # A stable default per conversation; the real administrator may choose
+    # another clearly identified pseudonym before sending.
+    return SUPPORT_AGENT_ALIASES[(int(user_id) - 1) % len(SUPPORT_AGENT_ALIASES)]
+
+
+def support_unread_snapshot(db: Any, user: Any) -> dict[str, int]:
     if user["role"] == "admin":
-        row = db.execute("SELECT COUNT(*) FROM support_messages WHERE sender_role='player' AND read_at IS NULL").fetchone()
+        row = db.execute("SELECT COUNT(*),COALESCE(MAX(id),0) FROM support_messages WHERE sender_role='player' AND read_at IS NULL").fetchone()
     else:
-        row = db.execute("SELECT COUNT(*) FROM support_messages WHERE user_id=? AND sender_role='admin' AND read_at IS NULL",
+        row = db.execute("SELECT COUNT(*),COALESCE(MAX(id),0) FROM support_messages WHERE user_id=? AND sender_role='admin' AND read_at IS NULL",
                          (user["id"],)).fetchone()
-    return int(row[0])
+    return {"count": int(row[0]), "latestId": int(row[1])}
+
+
+def support_unread_count(db: Any, user: Any) -> int:
+    return support_unread_snapshot(db, user)["count"]
+
+
+def support_state_notifications(db: Any, user: Any) -> dict[str, object]:
+    snapshot = support_unread_snapshot(db, user)
+    return {"supportUnreadCount": snapshot["count"], "supportLatestUnreadId": snapshot["latestId"]}
+
+
+def admin_notification_summary(db: Any) -> dict[str, object]:
+    """Small, global pending-work snapshot, with no financial or chat content."""
+    now = datetime.now(timezone.utc)
+    deposits = [str(r[0]) for r in db.execute("SELECT id FROM wallet_deposits WHERE status='pending' ORDER BY id")]
+    withdrawals = [str(r[0]) for r in db.execute("SELECT id FROM wallet_withdrawals WHERE status IN ('pending','processing') ORDER BY id")]
+    support = [str(r[0]) for r in db.execute("SELECT id FROM support_messages WHERE sender_role='player' AND read_at IS NULL ORDER BY id")]
+    # Weekly players submit picks before payment approval; one request per player/round.
+    # Keep deadline filtering in SQL, so Neon sends only pending IDs, never kickoff rows.
+    now_iso = now.isoformat()
+    weekly_rows = db.execute("""SELECT DISTINCT r.id AS pool_id, p.user_id
+        FROM rounds r JOIN matches m ON m.round_id=r.id JOIN picks p ON p.match_id=m.id
+        JOIN users u ON u.id=p.user_id
+        LEFT JOIN payments pay ON pay.round_id=r.id AND pay.user_id=p.user_id
+        WHERE r.status='active' AND r.competition_id IS NULL AND u.role='player' AND u.is_blocked=0
+        AND COALESCE(pay.paid,0)=0 AND NOT EXISTS (
+            SELECT 1 FROM matches cutoff WHERE cutoff.round_id=r.id AND cutoff.cancelled=FALSE
+            AND julianday(cutoff.starts_at)<=julianday(?)
+        ) ORDER BY r.id,p.user_id""",(now_iso,)).fetchall()
+    season_rows = db.execute("""SELECT c.id AS pool_id,cp.user_id
+        FROM competition_participants cp JOIN competitions c ON c.id=cp.competition_id
+        JOIN users u ON u.id=cp.user_id
+        WHERE c.status='active' AND cp.paid=0 AND u.role='player' AND u.is_blocked=0
+        AND NOT EXISTS (
+            SELECT 1 FROM rounds r JOIN matches cutoff ON cutoff.round_id=r.id
+            WHERE r.competition_id=c.id AND cutoff.cancelled=FALSE
+            AND julianday(cutoff.starts_at)<=julianday(?)
+        ) ORDER BY c.id,cp.user_id""",(now_iso,)).fetchall()
+    weekly = [f'{r["pool_id"]}:{r["user_id"]}' for r in weekly_rows]
+    seasons = [f'{r["pool_id"]}:{r["user_id"]}' for r in season_rows]
+    return {"deposits":deposits,"withdrawals":withdrawals,"weekly":weekly,"seasons":seasons,"support":support}
+
+
+def support_conversation_state(db: Any, target: int) -> dict[str, object]:
+    row = db.execute("SELECT closed_at,revision FROM support_conversations WHERE user_id=?", (target,)).fetchone()
+    return {"status":"closed" if row and row["closed_at"] else "open",
+            "closedAt":row["closed_at"] if row else None, "revision":int(row["revision"]) if row else 0}
+
+
+def lock_support_conversation(db: Any, target: int) -> None:
+    # Serialize new messages and closure/reopening on the same row, in both engines.
+    db.execute("INSERT INTO support_conversations(user_id) VALUES (?) ON CONFLICT(user_id) DO NOTHING", (target,))
+    db.execute("UPDATE support_conversations SET revision=revision WHERE user_id=?", (target,))
 
 
 def support_message_payload(row: Any) -> dict[str, object]:
     return {"id": row["id"], "senderRole": row["sender_role"], "topic": row["topic"],
-            "message": row["message"], "createdAt": row["created_at"], "readAt": row["read_at"]}
+            "message": row["message"], "createdAt": row["created_at"], "readAt": row["read_at"],
+            "agentAlias": row["agent_alias"] if row["sender_role"] == "admin" else None,
+            "nextServiceAt": row["next_service_at"] if row["sender_role"] == "player" else None}
 
 
 def make_state(
@@ -3604,7 +3721,7 @@ def make_state(
                 )
             return {
                 "optimized": True, "brief": True,
-                "supportUnreadCount": support_unread_count(db, user),
+                **support_state_notifications(db, user),
                 "notifications": brief_notifications,
                 "user": {**public_user(user), "phone": user["phone"], "pixKey": user["pix_key"]},
                 "teams": teams, "currentSeason": current_catalog_season(),
@@ -4040,7 +4157,7 @@ def make_state(
                 for row in available_round_rows
             ],
             "availableCompetitions": available_competitions,
-            "supportUnreadCount": support_unread_count(db, user),
+            **support_state_notifications(db, user),
             "walletBalanceCents": user_wallet_balance_cents,
             "walletReservedCents": wallet_reserved_cents(db, user_id),
             "walletActivity": wallet_activity(db, user_id),
@@ -4574,6 +4691,7 @@ def make_admin_state(season: str | None = None, section: str | None = None) -> d
             )
         return {
             "currentSeason": current_catalog_season(),
+            "adminNotifications": admin_notification_summary(db),
             **({"optimized": True, "section": section, "loadedSeason": season, "seasons": seasons} if compact else {}),
             "rounds": rounds_data,
             "tournaments": tournaments,
@@ -6533,8 +6651,10 @@ class FutScoresHandler(BaseHTTPRequestHandler):
         role = user["role"]
         if path == "/api/support/status":
             with connect_db() as db:
-                count = support_unread_count(db, user)
-            self._send(HTTPStatus.OK, {"unreadCount": count})
+                snapshot = support_unread_snapshot(db, user)
+                notices = admin_notification_summary(db) if role == "admin" else None
+            self._send(HTTPStatus.OK, {"unreadCount": snapshot["count"], "latestUnreadId":snapshot["latestId"],
+                "availability": support_availability(), **({"adminNotifications":notices} if notices is not None else {})})
             return
         if path == "/api/support/inbox":
             if role != "admin":
@@ -6548,6 +6668,10 @@ class FutScoresHandler(BaseHTTPRequestHandler):
             except ValueError:
                 self._send(HTTPStatus.BAD_REQUEST, {"error": "Página inválida."})
                 return
+            inbox_filter = query.get("status", ["all"])[0]
+            if inbox_filter not in ("all","open","closed"):
+                self._send(HTTPStatus.BAD_REQUEST, {"error":"Filtro de atendimento inválido."})
+                return
             # Search also includes participants with no previous conversation,
             # so the administrator can initiate a private message.
             params = []
@@ -6556,9 +6680,13 @@ class FutScoresHandler(BaseHTTPRequestHandler):
                 where = "u.role='player' AND (LOWER(u.name) LIKE ? ESCAPE '!' OR LOWER(u.email) LIKE ? ESCAPE '!')"
                 like = "%" + search.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%"
                 params.extend((like, like))
+            if inbox_filter == "open":
+                where += " AND sc.closed_at IS NULL"
+            elif inbox_filter == "closed":
+                where += " AND sc.closed_at IS NOT NULL"
             with connect_db() as db:
                 rows = db.execute(f"""SELECT u.id,u.name,u.email,u.is_blocked,t.latest_id,
-                    COALESCE(t.unread,0) AS unread,m.sender_role,m.topic,
+                    COALESCE(t.unread,0) AS unread,m.sender_role,m.topic,sc.closed_at,
                     SUBSTR(m.message,1,120) AS preview,m.created_at
                     FROM users u LEFT JOIN (
                         SELECT user_id,MAX(id) AS latest_id,
@@ -6566,16 +6694,20 @@ class FutScoresHandler(BaseHTTPRequestHandler):
                         FROM support_messages GROUP BY user_id
                     ) t ON t.user_id=u.id
                     LEFT JOIN support_messages m ON m.id=t.latest_id
+                    LEFT JOIN support_conversations sc ON sc.user_id=u.id
                     WHERE {where}
                     ORDER BY CASE WHEN COALESCE(t.unread,0)>0 THEN 0 ELSE 1 END,
                         COALESCE(t.latest_id,0) DESC, LOWER(u.name),u.id
                     LIMIT 21 OFFSET ?""", (*params, (page-1)*20)).fetchall()
-                count = support_unread_count(db, user)
-            self._send(HTTPStatus.OK, {"unreadCount": count, "page": page, "hasMore": len(rows)>20,
+                snapshot = support_unread_snapshot(db, user)
+                notices = admin_notification_summary(db)
+            self._send(HTTPStatus.OK, {"unreadCount": snapshot["count"], "latestUnreadId":snapshot["latestId"],
+                "adminNotifications":notices, "availability": support_availability(), "page": page, "hasMore": len(rows)>20,
                 "threads": [{"userId":r["id"],"name":r["name"],"email":r["email"],
                              "blocked":bool(r["is_blocked"]),"unreadCount":int(r["unread"] or 0),
                              "lastId":r["latest_id"],"senderRole":r["sender_role"],
-                             "topic":r["topic"],"preview":r["preview"],"createdAt":r["created_at"]}
+                             "topic":r["topic"],"preview":r["preview"],"createdAt":r["created_at"],
+                             "status":"closed" if r["closed_at"] else "open","closedAt":r["closed_at"]}
                             for r in rows[:20]]})
             return
         match = re.fullmatch(r"/api/support/conversation/(\d{1,12})", path)
@@ -6591,6 +6723,15 @@ class FutScoresHandler(BaseHTTPRequestHandler):
             after = int(query.get("after", ["0"])[0])
             if min(before,after)<0 or max(before,after)>2**63-1 or (before and after):
                 raise ValueError
+            raw_receipts = query.get("receipts", [""])[0]
+            receipt_ids = []
+            if raw_receipts:
+                pieces = raw_receipts.split(",")
+                if len(pieces) > 40 or any(not re.fullmatch(r"[0-9]{1,19}", piece) for piece in pieces):
+                    raise ValueError
+                receipt_ids = list(set(int(piece) for piece in pieces))
+                if any(not 1 <= ident <= 2**63-1 for ident in receipt_ids):
+                    raise ValueError
         except ValueError:
             self._send(HTTPStatus.BAD_REQUEST, {"error":"Filtro de mensagens inválido."})
             return
@@ -6602,11 +6743,28 @@ class FutScoresHandler(BaseHTTPRequestHandler):
             condition = " AND id<?" if before else " AND id>?" if after else ""
             params = (target, before or after) if condition else (target,)
             order = "ASC" if after else "DESC"
-            rows = db.execute(f"SELECT id,sender_role,topic,message,created_at,read_at FROM support_messages WHERE user_id=?{condition} ORDER BY id {order} LIMIT 41", params).fetchall()
+            rows = db.execute(f"SELECT id,sender_role,topic,message,created_at,read_at,agent_alias,next_service_at FROM support_messages WHERE user_id=?{condition} ORDER BY id {order} LIMIT 41", params).fetchall()
+            # Poll only the caller's pending outgoing message IDs, not the full history.
+            receipts = []
+            if receipt_ids:
+                placeholders = ",".join("?" for _ in receipt_ids)
+                receipts = [{"id":r["id"],"readAt":r["read_at"]} for r in db.execute(
+                    f"SELECT id,read_at FROM support_messages WHERE user_id=? AND sender_role=? AND read_at IS NOT NULL AND id IN ({placeholders})",
+                    (target,role,*receipt_ids)).fetchall()]
+            alias_info = {}
+            if role == "admin" and not before and not after:
+                previous_alias = db.execute("""SELECT agent_alias FROM support_messages
+                    WHERE user_id=? AND sender_role='admin' AND agent_alias IS NOT NULL
+                    ORDER BY id DESC LIMIT 1""", (target,)).fetchone()
+                alias = previous_alias["agent_alias"] if previous_alias else None
+                alias_info = {"agentAliases":{"male":SUPPORT_AGENT_MALE_ALIASES,"female":SUPPORT_AGENT_FEMALE_ALIASES},
+                              "suggestedAgentAlias":alias if alias in SUPPORT_AGENT_ALIASES else support_default_alias(target)}
             count = support_unread_count(db, user)
+            conversation = support_conversation_state(db,target)
         messages = rows[:40] if after else list(reversed(rows[:40]))
         self._send(HTTPStatus.OK, {"messages":[support_message_payload(r) for r in messages],
-            "hasMore":len(rows)>40, "unreadCount":count,
+            "hasMore":len(rows)>40, "unreadCount":count, "receipts":receipts,
+            "availability":support_availability(), "conversation":conversation, **alias_info,
             **({"participant":{"id":participant["id"],"name":participant["name"],"email":participant["email"],
                                  "blocked":bool(participant["is_blocked"])}} if role=="admin" else {})})
 
@@ -6615,6 +6773,45 @@ class FutScoresHandler(BaseHTTPRequestHandler):
         if not user:
             return
         role = user["role"]
+        lifecycle = re.fullmatch(r"/api/support/conversation/(\d{1,12})/(close|reopen)", path)
+        if lifecycle:
+            if role != "admin":
+                self._send(HTTPStatus.FORBIDDEN, {"error":"Somente a administração pode encerrar ou reabrir atendimentos."})
+                return
+            target, action = int(lifecycle.group(1)), lifecycle.group(2)
+            try:
+                body = self._json_body()
+            except ValueError as exc:
+                self._send(HTTPStatus.BAD_REQUEST, {"error":str(exc)})
+                return
+            expected_id, expected_revision = body.get("lastId"), body.get("revision")
+            if any(type(value) is not int or not 0 <= value <= 2**63-1 for value in (expected_id,expected_revision)):
+                self._send(HTTPStatus.BAD_REQUEST, {"error":"Atualize a conversa antes de alterar o atendimento."})
+                return
+            with connect_db() as db:
+                if not db.execute("SELECT id FROM users WHERE id=? AND role='player'", (target,)).fetchone():
+                    self._send(HTTPStatus.NOT_FOUND, {"error":"Participante não encontrado."})
+                    return
+                lock_support_conversation(db,target)
+                current = support_conversation_state(db,target)
+                latest = db.execute("SELECT COALESCE(MAX(id),0) FROM support_messages WHERE user_id=?", (target,)).fetchone()[0]
+                if current["revision"] != expected_revision or latest != expected_id:
+                    self._send(HTTPStatus.CONFLICT, {"error":"A conversa foi atualizada. Confira as mensagens e tente novamente.","conversation":current})
+                    return
+                if not latest:
+                    self._send(HTTPStatus.CONFLICT, {"error":"Ainda não existe atendimento para encerrar."})
+                    return
+                should_close = action == "close"
+                if should_close != (current["status"] == "closed"):
+                    # Do not mark unread messages as read just because a thread was closed.
+                    if should_close and db.execute("SELECT 1 FROM support_messages WHERE user_id=? AND sender_role='player' AND read_at IS NULL LIMIT 1", (target,)).fetchone():
+                        self._send(HTTPStatus.CONFLICT, {"error":"Leia as mensagens pendentes antes de encerrar o atendimento."})
+                        return
+                    db.execute("UPDATE support_conversations SET closed_at=?,closed_by=?,revision=revision+1 WHERE user_id=?",
+                        (support_clock().isoformat() if should_close else None, user["id"] if should_close else None, target))
+                conversation = support_conversation_state(db,target)
+            self._send(HTTPStatus.OK, {"conversation":conversation})
+            return
         match = re.fullmatch(r"/api/support/conversation/(\d{1,12})(/read)?", path)
         own = re.fullmatch(r"/api/support/messages(/read)?", path)
         if own and role == "player":
@@ -6637,12 +6834,13 @@ class FutScoresHandler(BaseHTTPRequestHandler):
                 return
             ids = list(set(ids))
             placeholders = ",".join("?" for _ in ids)
+            read_at = support_clock().isoformat()
             with connect_db() as db:
                 db.execute(f"""UPDATE support_messages SET read_at=?
                     WHERE user_id=? AND sender_role=? AND read_at IS NULL AND id IN ({placeholders})""",
-                    (datetime.now(timezone.utc).isoformat(),target,opposite,*ids))
+                    (read_at,target,opposite,*ids))
                 count = support_unread_count(db,user)
-            self._send(HTTPStatus.OK, {"ok":True,"unreadCount":count})
+            self._send(HTTPStatus.OK, {"ok":True,"unreadCount":count,"readAt":read_at,"availability":support_availability()})
             return
         message, topic, key = body.get("message"), body.get("topic"), body.get("requestKey")
         if (not isinstance(message,str) or not 1<=len(message.strip())<=2000
@@ -6652,14 +6850,26 @@ class FutScoresHandler(BaseHTTPRequestHandler):
             self._send(HTTPStatus.BAD_REQUEST, {"error":"Escolha o assunto e escreva uma mensagem de até 2.000 caracteres."})
             return
         message = message.strip()
+        requested_alias = body.get("agentAlias")
+        if role == "admin" and requested_alias is not None and (
+                not isinstance(requested_alias,str) or requested_alias not in SUPPORT_AGENT_ALIASES):
+            self._send(HTTPStatus.BAD_REQUEST, {"error":"Escolha um nome de atendimento válido."})
+            return
         # Check previously delivered requests before applying the spam limit.
         with connect_db() as db:
             previous = db.execute("SELECT * FROM support_messages WHERE sender_id=? AND request_key=?",(user["id"],key)).fetchone()
+            retry_conversation = support_conversation_state(db,target) if previous else None
         if previous:
-            if previous["user_id"]!=target or previous["topic"]!=topic or previous["message"]!=message:
+            if (previous["user_id"]!=target or previous["topic"]!=topic or previous["message"]!=message
+                    or (role=="admin" and requested_alias is not None and previous["agent_alias"]!=requested_alias)):
                 self._send(HTTPStatus.CONFLICT, {"error":"Identificador de envio já utilizado."})
                 return
-            self._send(HTTPStatus.OK, {"message":support_message_payload(previous)})
+            self._send(HTTPStatus.OK, {"message":support_message_payload(previous),"availability":support_availability(),"conversation":retry_conversation})
+            return
+        hours = support_availability()
+        if role == "admin" and not hours["open"]:
+            self._send(HTTPStatus.CONFLICT, {"error":"Atendimento encerrado. As respostas são permitidas das 06h às 18h, todos os dias.",
+                                            "code":"SUPPORT_CLOSED","availability":hours})
             return
         if not auth_rate_allowed([("support-minute:"+str(user["id"]),60,30 if role=="admin" else 12),
                                   ("support-hour:"+str(user["id"]),3600,300 if role=="admin" else 100)]):
@@ -6669,15 +6879,41 @@ class FutScoresHandler(BaseHTTPRequestHandler):
             if not db.execute("SELECT id FROM users WHERE id=? AND role='player'",(target,)).fetchone():
                 self._send(HTTPStatus.NOT_FOUND, {"error":"Participante não encontrado."})
                 return
-            row = db.execute("""INSERT INTO support_messages(user_id,sender_id,sender_role,topic,message,request_key,created_at)
-                VALUES (?,?,?,?,?,?,?) ON CONFLICT(sender_id,request_key) DO NOTHING RETURNING *""",
-                (target,user["id"],role,topic,message,key,datetime.now(timezone.utc).isoformat())).fetchone()
+            lock_support_conversation(db,target)
+            conversation = support_conversation_state(db,target)
+            # Idempotent retransmissions must not reopen an already closed conversation.
+            concurrent = db.execute("SELECT * FROM support_messages WHERE sender_id=? AND request_key=?", (user["id"],key)).fetchone()
+            if concurrent:
+                if (concurrent["user_id"]!=target or concurrent["topic"]!=topic or concurrent["message"]!=message
+                        or (role=="admin" and requested_alias is not None and concurrent["agent_alias"]!=requested_alias)):
+                    self._send(HTTPStatus.CONFLICT, {"error":"Identificador de envio já utilizado."})
+                    return
+                self._send(HTTPStatus.OK, {"message":support_message_payload(concurrent),"availability":support_availability(),"conversation":conversation})
+                return
+            if conversation["status"] == "closed" and role == "admin":
+                self._send(HTTPStatus.CONFLICT, {"error":"Reabra o atendimento antes de enviar uma resposta.","conversation":conversation})
+                return
+            now = support_clock()
+            hours = support_availability(now)
+            if role == "admin" and not hours["open"]:
+                self._send(HTTPStatus.CONFLICT, {"error":"Atendimento encerrado. As respostas são permitidas das 06h às 18h, todos os dias.",
+                                                "code":"SUPPORT_CLOSED","availability":hours})
+                return
+            alias = (requested_alias or support_default_alias(target)) if role == "admin" else None
+            next_service = hours["nextOpeningAt"] if role == "player" and not hours["open"] else None
+            row = db.execute("""INSERT INTO support_messages(user_id,sender_id,sender_role,topic,message,request_key,created_at,agent_alias,next_service_at)
+                VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(sender_id,request_key) DO NOTHING RETURNING *""",
+                (target,user["id"],role,topic,message,key,now.isoformat(),alias,next_service)).fetchone()
             if row is None:
                 row = db.execute("SELECT * FROM support_messages WHERE sender_id=? AND request_key=?",(user["id"],key)).fetchone()
-            if row["user_id"]!=target or row["topic"]!=topic or row["message"]!=message:
+            if (row["user_id"]!=target or row["topic"]!=topic or row["message"]!=message
+                    or (role=="admin" and requested_alias is not None and row["agent_alias"]!=requested_alias)):
                 self._send(HTTPStatus.CONFLICT, {"error":"Identificador de envio já utilizado."})
                 return
-        self._send(HTTPStatus.OK, {"message":support_message_payload(row)})
+            if conversation["status"] == "closed" and role == "player":
+                db.execute("UPDATE support_conversations SET closed_at=NULL,closed_by=NULL,revision=revision+1 WHERE user_id=?", (target,))
+                conversation = support_conversation_state(db,target)
+        self._send(HTTPStatus.OK, {"message":support_message_payload(row),"availability":hours,"conversation":conversation})
 
     def do_GET(self) -> None:
         path = urlparse(self.path).path
