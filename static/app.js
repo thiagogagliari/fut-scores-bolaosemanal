@@ -2604,11 +2604,14 @@ function globalNoticeCount() {
   return state.user?.role === "admin" ? ADMIN_NOTICE_TYPES.reduce((total,[key])=>total+adminNoticeCount(key),0) : supportUnread();
 }
 function noticeCountLabel(count) { return count > 99 ? "99+" : String(count); }
+function renderPushShortcut() {
+  return `<button class="account-notices-shortcut" type="button" data-push-settings aria-haspopup="dialog"><span class="notice-shortcut-icon" aria-hidden="true">${noticeBellIcon}</span><span><strong>Notificações push</strong><small>Gerencie os avisos no seu dispositivo</small></span><span class="notice-shortcut-arrow" aria-hidden="true">›</span></button>`;
+}
 function renderGlobalNoticeBell() {
   const count = globalNoticeCount();
   const badge = `<span class="global-notice-badge" data-global-notice-badge${count ? "" : " hidden"}>${noticeCountLabel(count)}</span>`;
   if (state.user?.role !== "admin") return `<button class="global-notice-bell" type="button" data-global-support aria-label="Mensagens do suporte${count ? " · "+count+" não lidas" : ""}" title="Mensagens do suporte">${noticeBellIcon}${badge}</button>`;
-  return `<details class="global-notice-center"><summary class="global-notice-bell" aria-label="Notificações da administração${count ? " · "+count+" pendências" : ""}" title="Notificações">${noticeBellIcon}${badge}</summary><section class="global-notice-panel"><h2>Notificações</h2><p>Pendências de todas as temporadas</p>${ADMIN_NOTICE_TYPES.map(([key,label])=>`<button type="button" data-admin-notice-target="${key}" class="global-notice-row"><span>${label}</span><strong data-admin-notice-count="${key}">${adminNoticeCount(key)}</strong><span aria-hidden="true">›</span></button>`).join("")}<button type="button" class="member-action global-notice-refresh" data-global-notice-refresh>Atualizar avisos</button></section></details>`;
+  return `<details class="global-notice-center"><summary class="global-notice-bell" aria-label="Notificações da administração${count ? " · "+count+" pendências" : ""}" title="Notificações">${noticeBellIcon}${badge}</summary><section class="global-notice-panel"><h2>Notificações</h2><p>Pendências de todas as temporadas</p>${ADMIN_NOTICE_TYPES.map(([key,label])=>`<button type="button" data-admin-notice-target="${key}" class="global-notice-row"><span>${label}</span><strong data-admin-notice-count="${key}">${adminNoticeCount(key)}</strong><span aria-hidden="true">›</span></button>`).join("")}<button type="button" class="member-action global-notice-refresh" data-global-notice-refresh>Atualizar avisos</button><button class="member-action push-settings-link" type="button" data-push-settings aria-haspopup="dialog">Notificações push</button></section></details>`;
 }
 function updateGlobalNoticeDOM() {
   if (!state.user) return;
@@ -3243,7 +3246,7 @@ function renderAccount() {
   const active = pools.filter(pool => pool.status === "active");
   const cards = (items) => `<div class="account-pool-grid">${items.length ? items.map(renderAccountPoolCard).join("") : '<p class="empty-note">Nenhuma participação nesta lista.</p>'}</div>`;
   const noticeCount = getParticipantNotices().count + supportUnread();
-  const overview = `${renderSupportShortcut()}<button type="button" class="account-notices-shortcut pwa-install-card" data-pwa-install aria-haspopup="dialog"><span class="notice-shortcut-icon" aria-hidden="true">${pwaInstallIcon}</span><span><strong>Instalar aplicativo</strong><small>Acesse o FUTSCORES pela tela inicial</small></span><span class="notice-shortcut-arrow" aria-hidden="true">›</span></button><button class="account-notices-shortcut" type="button" data-account-section="notices"><span class="notice-shortcut-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></svg></span><span><strong>Central de avisos</strong><small>${noticeCount ? `${noticeCount} ${noticeCount === 1 ? "pendência atual" : "pendências atuais"}` : "Consulte seus avisos e atualizações"}</small></span><span class="notice-shortcut-arrow" aria-hidden="true">›</span></button>
+  const overview = `${renderSupportShortcut()}${renderPushShortcut()}<button type="button" class="account-notices-shortcut pwa-install-card" data-pwa-install aria-haspopup="dialog"><span class="notice-shortcut-icon" aria-hidden="true">${pwaInstallIcon}</span><span><strong>Instalar aplicativo</strong><small>Acesse o FUTSCORES pela tela inicial</small></span><span class="notice-shortcut-arrow" aria-hidden="true">›</span></button><button class="account-notices-shortcut" type="button" data-account-section="notices"><span class="notice-shortcut-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></svg></span><span><strong>Central de avisos</strong><small>${noticeCount ? `${noticeCount} ${noticeCount === 1 ? "pendência atual" : "pendências atuais"}` : "Consulte seus avisos e atualizações"}</small></span><span class="notice-shortcut-arrow" aria-hidden="true">›</span></button>
     <section class="account-metrics-section"><div class="account-section-title"><h2>Meu desempenho</h2><button class="member-action" type="button" data-account-refresh>Atualizar</button></div>
       <div class="account-metrics">${metrics.map(([label, value]) => `<article class="account-metric"><span>${label}</span><strong>${value}</strong></article>`).join("")}</div>
       <p class="subtle">Pontuação e acertos das participações elegíveis; títulos apenas de bolões encerrados. Premiações efetivamente registradas.</p>
@@ -4200,7 +4203,7 @@ function renderApp() {
     : activeNav === "boloes"
     ? renderLoggedPoolCatalog()
     : activeNav === "admin"
-    ? `<section class="admin-title"><p class="eyebrow">Painel de controle</p><h1>Administração</h1><p class="round-subtitle">Organize rodadas, jogos, placares e pagamentos.</p></section>${renderSupportShortcut()}${renderAdmin()}`
+    ? `<section class="admin-title"><p class="eyebrow">Painel de controle</p><h1>Administração</h1><p class="round-subtitle">Organize rodadas, jogos, placares e pagamentos.</p></section>${renderSupportShortcut()}${renderPushShortcut()}${renderAdmin()}`
     : activeNav === "picks"
       ? showFinalReportOnly
         ? `${renderCompetitionJoinPanel()}${renderPoolSelector()}${renderFinishedRoundAnnouncement()}`
@@ -5467,6 +5470,7 @@ function bindAdminEvents() {
 }
 
 function clearAuthenticatedState() {
+  window.futscoresPush?.onLogout();
   stopStateSync();
   resetSupport();
   shownWalletActivityIds.clear();

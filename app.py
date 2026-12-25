@@ -1274,6 +1274,14 @@ def init_database() -> None:
         else:
             create_sqlite_schema(db)
 
+        db.execute("""CREATE TABLE IF NOT EXISTS push_subscriptions (
+            endpoint TEXT PRIMARY KEY,
+            session_token TEXT NOT NULL UNIQUE REFERENCES sessions(token) ON DELETE CASCADE,
+            p256dh TEXT NOT NULL,
+            auth TEXT NOT NULL,
+            vapid_key TEXT NOT NULL,
+            updated_at BIGINT NOT NULL
+        )""")
         db.execute("""CREATE TABLE IF NOT EXISTS password_reset_tokens (
             user_id BIGINT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
             token_hash TEXT NOT NULL UNIQUE,
@@ -3565,6 +3573,131 @@ def support_state_notifications(db: Any, user: Any) -> dict[str, object]:
     return {"supportUnreadCount": snapshot["count"], "supportLatestUnreadId": snapshot["latestId"]}
 
 
+# Optional Web Push. No extra polling, no delivery in a financial/pick transaction.
+PUSH_EVENTS = {
+    "admin_support": "Nova mensagem no suporte. Consulte o FUTSCORES.",
+    "admin_deposit": "Novo pedido de depósito. Consulte a administração.",
+    "admin_withdrawal": "Novo pedido de saque. Consulte a administração.",
+    "admin_weekly": "Nova inscrição semanal aguardando confirmação.",
+    "admin_season": "Nova inscrição de temporada aguardando confirmação.",
+    "player_support": "O suporte respondeu. Consulte sua conversa no FUTSCORES.",
+    "player_wallet": "Há uma atualização na sua carteira. Consulte o FUTSCORES.",
+    "player_entry": "Sua inscrição foi atualizada. Consulte o FUTSCORES.",
+    "test": "Notificações do FUTSCORES funcionando neste dispositivo.",
+}
+PUSH_DEVICE_LIMIT = 5
+
+def push_b64(value: object, length: int) -> bytes:
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_-]+={0,2}", value) or len(value) > 120:
+        raise ValueError("Chave inválida.")
+    raw = base64.urlsafe_b64decode(value.rstrip("=") + "=" * (-len(value.rstrip("=")) % 4))
+    if len(raw) != length or base64.urlsafe_b64encode(raw).decode().rstrip("=") != value.rstrip("="):
+        raise ValueError("Chave inválida.")
+    return raw
+
+def push_config() -> dict[str, str] | None:
+    public = os.environ.get("FUTSCORES_VAPID_PUBLIC_KEY", "").strip()
+    private = os.environ.get("FUTSCORES_VAPID_PRIVATE_KEY", "").strip()
+    subject = os.environ.get("FUTSCORES_VAPID_SUBJECT", "mailto:bolaofutscores@gmail.com").strip()
+    if not public or not private or not re.fullmatch(r"mailto:[^\s@]+@[^\s@]+\.[^\s@]+", subject):
+        return None
+    try:
+        from cryptography.hazmat.primitives.asymmetric import ec
+        from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+        from pywebpush import webpush  # Check that the optional transport is installed.
+        key = ec.derive_private_key(int.from_bytes(push_b64(private,32),"big"), ec.SECP256R1())
+        if key.public_key().public_bytes(Encoding.X962,PublicFormat.UncompressedPoint) != push_b64(public,65):
+            return None
+    except Exception:
+        return None
+    return {"public":public.rstrip("="), "private":private.rstrip("="), "subject":subject}
+
+def valid_push_endpoint(value: object) -> bool:
+    if not isinstance(value,str) or not 12 <= len(value) <= 2048 or any(ord(c)<33 or ord(c)>126 for c in value) or "\\" in value:
+        return False
+    try:
+        p = urlsplit(value)
+        host = p.hostname or ""
+        trusted = host in {"fcm.googleapis.com", "updates.push.services.mozilla.com", "web.push.apple.com"} or host.endswith((".push.services.mozilla.com", ".push.apple.com", ".notify.windows.com"))
+        return bool(p.scheme == "https" and trusted and p.netloc.lower() == host and p.path.startswith("/") and (p.path != "/" or bool(p.query)) and not p.fragment and not p.username and not p.password)
+    except ValueError:
+        return False
+
+def parse_push_subscription(body: dict[str, object]) -> tuple[str,str,str]:
+    endpoint = body.get("endpoint")
+    keys = body.get("keys")
+    if not valid_push_endpoint(endpoint) or not isinstance(keys,dict):
+        raise ValueError("Inscrição de notificações inválida ou navegador incompatível.")
+    public = push_b64(keys.get("p256dh"),65)
+    auth = push_b64(keys.get("auth"),16)
+    from cryptography.hazmat.primitives.asymmetric import ec
+    ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(),public)
+    return endpoint, base64.urlsafe_b64encode(public).decode().rstrip("="), base64.urlsafe_b64encode(auth).decode().rstrip("=")
+
+def push_delivery(row: Any, config: dict[str,str], event: str) -> int:
+    """Return only provider status; never log endpoint, private key, or contents."""
+    if not valid_push_endpoint(row["endpoint"]):
+        return 410
+    try:
+        from pywebpush import webpush
+        import requests
+        class NoRedirectSession(requests.Session):
+            def post(self, url, **kwargs):
+                kwargs["allow_redirects"] = False
+                return super().post(url, **kwargs)
+        with NoRedirectSession() as session:
+            response = webpush(
+                subscription_info={"endpoint":row["endpoint"],"keys":{"p256dh":row["p256dh"],"auth":row["auth"]}},
+                data=json.dumps({"event":event}, separators=(",",":")),
+                vapid_private_key=config["private"], vapid_claims={"sub":config["subject"]},
+                ttl=300, timeout=2.5, requests_session=session,
+            )
+        return int(response.status_code)
+    except Exception as exc:
+        response = getattr(exc,"response",None)
+        return int(response.status_code) if response is not None else 0
+
+def send_push(event: str, user_id: int | None = None, session_token: str | None = None) -> bool:
+    """Best-effort after commit, bounded concurrency. Existing in-site notices are authoritative."""
+    try:
+        config = push_config()
+        if not config or event not in PUSH_EVENTS:
+            return False
+        query = """SELECT ps.endpoint,ps.p256dh,ps.auth,ps.session_token FROM push_subscriptions ps
+            JOIN sessions s ON s.token=ps.session_token JOIN users u ON u.id=s.user_id
+            WHERE s.expires_at>? AND u.is_blocked=0 AND ps.vapid_key=?"""
+        params = [int(time.time()),config["public"]]
+        if session_token is not None and user_id is not None and event == "test":
+            query += " AND s.token=? AND u.id=?"
+            params.extend((session_token,user_id))
+        elif event.startswith("admin_") and user_id is None:
+            query += " AND u.role='admin'"
+        elif event.startswith("player_") and user_id is not None:
+            query += " AND u.role='player' AND u.id=?"
+            params.append(user_id)
+        else:
+            return False
+        with connect_db() as db:
+            rows = db.execute(query+" ORDER BY ps.updated_at DESC LIMIT 20",tuple(params)).fetchall()
+        if not rows:
+            return False
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=min(20,len(rows))) as pool:
+            outcomes = list(pool.map(lambda row:push_delivery(row,config,event),rows))
+        expired = [row for row,status in zip(rows,outcomes) if status in (404,410)]
+        if expired:
+            with connect_db() as db:
+                for row in expired:
+                    db.execute("DELETE FROM push_subscriptions WHERE endpoint=? AND session_token=? AND auth=?",
+                               (row["endpoint"],row["session_token"],row["auth"]))
+        if any(not 200 <= status < 300 and status not in (404,410) for status in outcomes):
+            print("FUTSCORES: entrega push temporariamente indisponível.")
+        return any(200 <= status < 300 for status in outcomes)
+    except Exception:
+        print("FUTSCORES: envio push indisponível; operação principal preservada.")
+        return False
+
+
 def admin_notification_summary(db: Any) -> dict[str, object]:
     """Small, global pending-work snapshot, with no financial or chat content."""
     now = datetime.now(timezone.utc)
@@ -5041,6 +5174,8 @@ class FutScoresHandler(BaseHTTPRequestHandler):
             except DB_INTEGRITY_ERRORS:
                 self._send(HTTPStatus.CONFLICT, {"error": "Operação já registrada ou comprovante duplicado. Atualize a lista e confira o histórico."})
                 return
+            if decision != "claim":
+                send_push("player_wallet",user_id)
             self._send(HTTPStatus.OK, {"ok": True, "status": status})
             return
         wallet_review = re.fullmatch(r"/api/admin/wallet-deposits/(\d+)/(approve|reject)", path)
@@ -5087,6 +5222,7 @@ class FutScoresHandler(BaseHTTPRequestHandler):
             except DB_INTEGRITY_ERRORS:
                 self._send(HTTPStatus.CONFLICT, {"error": "Operação ou comprovante já registrado. Confira o histórico."})
                 return
+            send_push("player_wallet",deposit["user_id"])
             self._send(HTTPStatus.OK, {"ok":True,"status":status})
             return
         if path == "/api/admin/wallet-credit":
@@ -5119,6 +5255,7 @@ class FutScoresHandler(BaseHTTPRequestHandler):
                 self._record_admin_audit(db, "credited", "wallet", transaction_id, {
                     "userId": user_id, "amountCents": amount_cents, "description": description,
                 })
+            send_push("player_wallet",user_id)
             self._send(HTTPStatus.OK, {"ok": True, "transactionId": transaction_id})
             return
         if path == "/api/admin/tournaments":
@@ -5906,6 +6043,7 @@ class FutScoresHandler(BaseHTTPRequestHandler):
                     f"{competition_id}:{user_id}",
                     {"competitionId": competition_id, "userId": user_id},
                 )
+            send_push("player_entry",user_id)
             self._send(HTTPStatus.OK, {"ok": True})
             return
 
@@ -6412,6 +6550,8 @@ class FutScoresHandler(BaseHTTPRequestHandler):
                         f"{round_id}:{user_id}",
                         {"roundId": round_id, "userId": user_id},
                     )
+            if old_paid != paid:
+                send_push("player_entry",user_id)
             self._send(HTTPStatus.OK, {"ok": True})
             return
         self._send(HTTPStatus.NOT_FOUND, {"error": "Ação administrativa não encontrada."})
@@ -6768,6 +6908,84 @@ class FutScoresHandler(BaseHTTPRequestHandler):
             **({"participant":{"id":participant["id"],"name":participant["name"],"email":participant["email"],
                                  "blocked":bool(participant["is_blocked"])}} if role=="admin" else {})})
 
+    def _push_post(self, path: str) -> None:
+        user = self._require_user()
+        if not user:
+            return
+        token = self._cookie("futscores_session")
+        try:
+            body = self._json_body()
+        except ValueError as exc:
+            self._send(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            return
+        if path not in ("/api/push/status", "/api/push/subscribe", "/api/push/unsubscribe", "/api/push/test"):
+            self._send(HTTPStatus.NOT_FOUND, {"error":"Rota não encontrada."})
+            return
+        config = push_config()
+        endpoint = body.get("endpoint")
+        if path == "/api/push/status":
+            enabled = False
+            if config and valid_push_endpoint(endpoint):
+                with connect_db() as db:
+                    enabled = bool(db.execute("SELECT 1 FROM push_subscriptions WHERE endpoint=? AND session_token=? AND vapid_key=?",
+                        (endpoint,token,config["public"])).fetchone())
+            self._send(HTTPStatus.OK, {"configured":bool(config),"publicKey":config["public"] if config else None,"enabled":enabled})
+            return
+        if path == "/api/push/unsubscribe":
+            with connect_db() as db:
+                db.execute("DELETE FROM push_subscriptions WHERE session_token=?", (token,))
+            self._send(HTTPStatus.OK, {"ok":True})
+            return
+        if not config:
+            self._send(HTTPStatus.SERVICE_UNAVAILABLE, {"error":"Notificações push ainda não configuradas."})
+            return
+        if not auth_rate_allowed([("push:"+path+":"+str(user["id"]),60,12 if path == "/api/push/subscribe" else 3)]):
+            self._send(HTTPStatus.TOO_MANY_REQUESTS, {"error":"Aguarde um minuto antes de tentar novamente."})
+            return
+        if path == "/api/push/test":
+            if not valid_push_endpoint(endpoint):
+                self._send(HTTPStatus.BAD_REQUEST, {"error":"Ative as notificações primeiro."})
+                return
+            with connect_db() as db:
+                enabled = db.execute("SELECT 1 FROM push_subscriptions WHERE endpoint=? AND session_token=? AND vapid_key=?", (endpoint,token,config["public"])).fetchone()
+            if enabled and send_push("test",user["id"],token):
+                self._send(HTTPStatus.OK, {"ok":True})
+            else:
+                self._send(HTTPStatus.SERVICE_UNAVAILABLE, {"error":"Não foi possível entregar o teste. Confira a permissão ou reative as notificações."})
+            return
+        try:
+            endpoint, public, auth = parse_push_subscription(body)
+        except (ValueError, binascii.Error):
+            self._send(HTTPStatus.BAD_REQUEST, {"error":"Inscrição de notificações inválida ou navegador incompatível."})
+            return
+        now = int(time.time())
+        try:
+            with connect_db() as db:
+                locked_auth_user(db,user["id"])
+                if not db.execute("SELECT 1 FROM sessions WHERE token=? AND user_id=? AND expires_at>?",(token,user["id"],now)).fetchone():
+                    self._send(HTTPStatus.UNAUTHORIZED, {"error":"Entre novamente na sua conta."})
+                    return
+                saved = db.execute("SELECT p256dh,auth FROM push_subscriptions WHERE endpoint=?",(endpoint,)).fetchone()
+                if saved and (saved["p256dh"] != public or saved["auth"] != auth):
+                    self._send(HTTPStatus.CONFLICT, {"error":"Inscrição do dispositivo inválida. Desative e reative as notificações."})
+                    return
+                count = db.execute("""SELECT COUNT(*) FROM push_subscriptions ps JOIN sessions s ON s.token=ps.session_token
+                    WHERE s.user_id=? AND s.expires_at>? AND ps.session_token<>? AND ps.endpoint<>?""",(user["id"],now,token,endpoint)).fetchone()[0]
+                if count >= PUSH_DEVICE_LIMIT:
+                    self._send(HTTPStatus.CONFLICT, {"error":"Limite de 5 dispositivos ativos. Desative as notificações em outro dispositivo ou encerre outras sessões."})
+                    return
+                db.execute("DELETE FROM push_subscriptions WHERE session_token=? AND endpoint<>?",(token,endpoint))
+                row = db.execute("""INSERT INTO push_subscriptions(endpoint,session_token,p256dh,auth,vapid_key,updated_at)
+                    VALUES (?,?,?,?,?,?) ON CONFLICT(endpoint) DO UPDATE SET session_token=excluded.session_token,vapid_key=excluded.vapid_key,updated_at=excluded.updated_at
+                    WHERE push_subscriptions.p256dh=excluded.p256dh AND push_subscriptions.auth=excluded.auth RETURNING endpoint""",
+                    (endpoint,token,public,auth,config["public"],now)).fetchone()
+                if not row:
+                    raise ValueError("Inscrição concorrente.")
+        except (ValueError, *DB_INTEGRITY_ERRORS):
+            self._send(HTTPStatus.CONFLICT, {"error":"Não foi possível vincular este dispositivo. Tente novamente."})
+            return
+        self._send(HTTPStatus.OK, {"ok":True,"enabled":True})
+
     def _support_post(self, path: str) -> None:
         user = self._require_user()
         if not user:
@@ -6904,6 +7122,7 @@ class FutScoresHandler(BaseHTTPRequestHandler):
             row = db.execute("""INSERT INTO support_messages(user_id,sender_id,sender_role,topic,message,request_key,created_at,agent_alias,next_service_at)
                 VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(sender_id,request_key) DO NOTHING RETURNING *""",
                 (target,user["id"],role,topic,message,key,now.isoformat(),alias,next_service)).fetchone()
+            new_message = row is not None
             if row is None:
                 row = db.execute("SELECT * FROM support_messages WHERE sender_id=? AND request_key=?",(user["id"],key)).fetchone()
             if (row["user_id"]!=target or row["topic"]!=topic or row["message"]!=message
@@ -6913,6 +7132,8 @@ class FutScoresHandler(BaseHTTPRequestHandler):
             if conversation["status"] == "closed" and role == "player":
                 db.execute("UPDATE support_conversations SET closed_at=NULL,closed_by=NULL,revision=revision+1 WHERE user_id=?", (target,))
                 conversation = support_conversation_state(db,target)
+        if new_message:
+            send_push("player_support",target) if role == "admin" else send_push("admin_support")
         self._send(HTTPStatus.OK, {"message":support_message_payload(row),"availability":hours,"conversation":conversation})
 
     def do_GET(self) -> None:
@@ -7285,6 +7506,8 @@ class FutScoresHandler(BaseHTTPRequestHandler):
         elif path in (
             "/static/pwa.css",
             "/static/pwa.js",
+            "/static/push.js",
+            "/static/push.css",
             "/static/pwa-icon-192.png",
             "/static/pwa-icon-512.png",
             "/static/pwa-icon-180.png",
@@ -7564,6 +7787,9 @@ class FutScoresHandler(BaseHTTPRequestHandler):
         if not self._allow_mutation(json_required=True):
             return
         path = urlparse(self.path).path
+        if path.startswith("/api/push/"):
+            self._push_post(path)
+            return
         if path.startswith("/api/support/"):
             self._support_post(path)
             return
@@ -7653,16 +7879,16 @@ class FutScoresHandler(BaseHTTPRequestHandler):
                         "Adicione saldo à carteira via Pix e tente novamente."
                     )})
                     return
-                db.execute(
+                created_entry = db.execute(
                     """
                     INSERT INTO competition_participants(
                         competition_id, user_id, paid
                     )
                     VALUES (?, ?, 0)
-                    ON CONFLICT(competition_id, user_id) DO NOTHING
+                    ON CONFLICT(competition_id, user_id) DO NOTHING RETURNING user_id
                     """,
                     (competition_id, user["id"]),
-                )
+                ).fetchone()
                 participant = db.execute(
                     """
                     SELECT paid FROM competition_participants
@@ -7670,6 +7896,8 @@ class FutScoresHandler(BaseHTTPRequestHandler):
                     """,
                     (competition_id, user["id"]),
                 ).fetchone()
+            if created_entry:
+                send_push("admin_season")
             self._send(
                 HTTPStatus.OK,
                 {"ok": True, "status": "paid" if participant["paid"] else "requested"},
@@ -7734,6 +7962,7 @@ class FutScoresHandler(BaseHTTPRequestHandler):
                     "VALUES (?, ?, 'adjustment', ?, ?)",
                     (user_id, -amount, f"Valor reservado para saque Pix #{withdrawal_id}", f"withdrawal:{withdrawal_id}"),
                 )
+            send_push("admin_withdrawal")
             self._send(HTTPStatus.CREATED, {"ok": True, "withdrawalId": withdrawal_id, "status": "pending"})
             return
         if path == "/api/wallet/deposits":
@@ -7773,6 +8002,7 @@ class FutScoresHandler(BaseHTTPRequestHandler):
                     (user["id"], amount_cents, reference or None),
                 )
                 deposit_id = cursor.fetchone()[0]
+            send_push("admin_deposit")
             self._send(HTTPStatus.CREATED, {"ok": True, "depositId": deposit_id, "status": "pending"})
             return
         if path == "/api/logout":
@@ -7893,6 +8123,9 @@ class FutScoresHandler(BaseHTTPRequestHandler):
             if not user or user["is_blocked"] or not hmac.compare_digest(user["password_hash"], authenticated_hash):
                 self._send(HTTPStatus.UNAUTHORIZED, {"error": "E-mail ou senha incorretos. Entre novamente."})
                 return
+            previous_token = self._cookie("futscores_session")
+            if previous_token:
+                db.execute("DELETE FROM push_subscriptions WHERE session_token=?", (previous_token,))
             db.execute("INSERT INTO sessions(token, user_id, expires_at) VALUES (?, ?, ?)", (token, user_id, expires_at))
         self._send(
             HTTPStatus.OK,
@@ -8262,6 +8495,9 @@ class FutScoresHandler(BaseHTTPRequestHandler):
                         return
                     submitted.add(match_id)
                     to_save.append((user["id"], match_id, home_score, away_score))
+                first_weekly = bool(to_save and round_row["competition_id"] is None and not (payment and payment["paid"])
+                    and push_config() and not db.execute("""SELECT 1 FROM picks p JOIN matches m ON m.id=p.match_id
+                        WHERE p.user_id=? AND m.round_id=? LIMIT 1""",(user["id"],round_row["id"])).fetchone())
                 db.executemany(
                     """
                     INSERT INTO picks(user_id, match_id, home_score, away_score)
@@ -8274,6 +8510,8 @@ class FutScoresHandler(BaseHTTPRequestHandler):
         except DB_INTEGRITY_ERRORS:
             self._send(HTTPStatus.CONFLICT, {"error": "O prazo ou a situação da partida mudou; nenhuma alteração foi salva."})
             return
+        if first_weekly:
+            send_push("admin_weekly")
         self._send(HTTPStatus.OK, {"ok": True})
 
     def do_DELETE(self) -> None:

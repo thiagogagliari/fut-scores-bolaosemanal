@@ -1,0 +1,11 @@
+/* Uses existing FUTSCORES fonts and responsive PWA dialog. */
+.push-status-box { margin: 12px 0; min-height: 62px; padding: 13px; border: 1px solid #30444e; border-radius: 11px; background: #091821; color: #c9d7df; font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; }
+.push-status-box[data-kind="success"] { border-color: #28674b; color: #9ae9b7; background: #10291f; }
+.push-status-box[data-kind="warning"] { border-color: #705a36; background: #282219; color: #f4d8a3; }
+.push-settings-actions { display: grid; grid-template-columns: minmax(0,1fr); gap: 8px; }
+.push-settings-actions button { width: 100%; min-height: 44px; padding: 9px 12px; white-space: normal; font-size: 12px; }
+.push-settings-actions button:disabled { opacity: .55; cursor: wait; }
+.push-settings-dialog .push-close { background: #18303c; color: #d9e8f0; border: 1px solid #31515f; }
+.push-settings-dialog .push-privacy-note { color: #9dabb9; line-height: 1.6; font-size: 11px; margin: 10px 0 16px; }
+.global-notice-panel .push-settings-link { display: block; width: 100%; min-height: 42px; margin-top: 7px; }
+@media(max-width:480px) { .push-settings-dialog h2 { font-size: 18px; } }

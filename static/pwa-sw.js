@@ -63,3 +63,48 @@ self.addEventListener("fetch", event => {
     return (await cache.match(request)) || Response.error();
   }));
 });
+
+// The push update can activate on request without reloading the active page.
+// Only the fixed public offline assets are cached by either worker version.
+self.addEventListener("message", event => {
+  if (event.data?.type === "FUTSCORES_PUSH_CHECK") {
+    event.ports[0]?.postMessage({type:"FUTSCORES_PUSH_READY"});
+  } else if (event.data?.type === "FUTSCORES_PUSH_ACTIVATE") {
+    event.waitUntil(self.skipWaiting());
+  }
+});
+
+const PUSH_COPY = Object.freeze({
+  admin_support:"Nova mensagem no suporte. Consulte o FUTSCORES.",
+  admin_deposit:"Novo pedido de depósito. Consulte a administração.",
+  admin_withdrawal:"Novo pedido de saque. Consulte a administração.",
+  admin_weekly:"Nova inscrição semanal aguardando confirmação.",
+  admin_season:"Nova inscrição de temporada aguardando confirmação.",
+  player_support:"O suporte respondeu. Consulte sua conversa no FUTSCORES.",
+  player_wallet:"Há uma atualização na sua carteira. Consulte o FUTSCORES.",
+  player_entry:"Sua inscrição foi atualizada. Consulte o FUTSCORES.",
+  test:"Notificações do FUTSCORES funcionando neste dispositivo.",
+});
+self.addEventListener("push", event => {
+  let kind;
+  try { kind = event.data?.json()?.event; } catch (_) {}
+  const valid = typeof kind === "string" && Object.prototype.hasOwnProperty.call(PUSH_COPY,kind);
+  // A fixed allowlist prevents arbitrary content, URLs, and private details on lock screens.
+  event.waitUntil(self.registration.showNotification("FUTSCORES", {
+    body:valid ? PUSH_COPY[kind] : "Você tem uma nova atualização. Consulte o FUTSCORES.",
+    icon:"/static/pwa-icon-192.png", badge:"/static/pwa-icon-192.png",
+    tag:"futscores-"+(valid ? kind : "update"),
+  }));
+});
+self.addEventListener("notificationclick", event => {
+  event.notification.close();
+  event.waitUntil((async () => {
+    const windows = await self.clients.matchAll({type:"window",includeUncontrolled:true});
+    const existing = windows.find(client => {
+      const url = new URL(client.url);
+      return url.origin === self.location.origin && url.pathname === "/";
+    });
+    if (existing) { try { await existing.focus(); return; } catch (_) {} }
+    await self.clients.openWindow("/");
+  })());
+});

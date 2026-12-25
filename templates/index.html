@@ -17,7 +17,9 @@
   <link rel="stylesheet" href="/static/style.css?v=notifications-support-v96">
   <link rel="stylesheet" href="/static/pwa.css?v=pwa-v1">
   <script src="/static/pwa.js?v=pwa-v1" defer></script>
-  <script src="/static/app.js?v=pwa-stage-v97" defer></script>
+  <script src="/static/app.js?v=push-stage-v98" defer></script>
+  <link rel="stylesheet" href="/static/push.css?v=push-v1">
+  <script src="/static/push.js?v=push-v1" defer></script>
 </head>
 <body>
   <div id="app">
@@ -44,6 +46,17 @@
     </section>
     <p class="pwa-install-note">A disponibilidade da instalação depende do navegador e do dispositivo. Se não houver essa opção, continue usando o site normalmente.</p>
     <button type="button" class="pwa-dialog-close" data-pwa-close>Entendi</button>
+  </dialog>
+  <dialog id="push-settings-dialog" class="pwa-install-dialog push-settings-dialog" aria-labelledby="push-settings-title">
+    <header><img src="/static/pwa-icon-192.png" width="57" height="57" alt=""><div><h2 id="push-settings-title">Notificações push</h2><p>Receba avisos no celular ou computador, mesmo com o FUTSCORES fechado.</p></div></header>
+    <div data-push-status class="push-status-box" role="status" aria-live="polite">Verificando este dispositivo…</div>
+    <p class="push-privacy-note">A ativação é opcional, por dispositivo e sessão. Ao sair da conta ou expirar a sessão, será necessário ativar novamente. Não enviamos valores financeiros nem o conteúdo das conversas para a tela bloqueada.</p>
+    <div class="push-settings-actions">
+      <button type="button" class="save-button" data-push-enable hidden>Ativar neste dispositivo</button>
+      <button type="button" class="member-action" data-push-test hidden>Enviar notificação de teste</button>
+      <button type="button" class="delete-button" data-push-disable hidden>Desativar notificações</button>
+      <button type="button" class="pwa-dialog-close push-close" data-push-close>Fechar</button>
+    </div>
   </dialog>
 </body>
 </html>
