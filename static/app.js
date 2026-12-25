@@ -2428,6 +2428,7 @@ function renderParticipantNotices() {
   }).join("");
   return `<section class="account-notices" aria-label="Central de avisos">
     <div class="account-section-title"><div><h2>Central de avisos</h2><p class="subtle notice-intro">Palpites dos próximos 7 dias, inscrições e movimentações da sua carteira.</p></div><button class="member-action" type="button" data-notices-refresh>Atualizar</button></div>
+    ${supportUnread() ? renderSupportShortcut() : ""}
     <section class="panel notice-section"><div class="panel-heading"><h2>Palpites e inscrições</h2></div>
       <div class="notice-list">${roundCards || (notices.available ? '<p class="empty-note">Nenhuma pendência de palpites nos próximos 7 dias.</p>' : '<p class="empty-note">Aguardando atualização dos avisos.</p>')}${entryCards}</div>
     </section>
@@ -2508,11 +2509,387 @@ function renderParticipantAgenda() {
   </section>`;
 }
 
+const SUPPORT_TOPICS = ["Cadastro e acesso", "Inscrições e bolões", "Palpites e classificação", "Depósitos e saques", "Problema técnico", "Outros"];
+let supportSession = null;
+let supportTimer = null;
+
+function supportContext() {
+  if (!state.user) return null;
+  if (!supportSession || supportSession.owner !== state.user.id || supportSession.role !== state.user.role) {
+    supportSession = {
+      owner: state.user.id, role: state.user.role, unread: Number(state.data?.supportUnreadCount || 0),
+      selected: null, participant: null, messages: [], lastFetchedId: 0, older: false, loaded: false, threadError: "",
+      inbox: [], inboxLoaded: false, inboxError: "", query: "", page: 1, moreInbox: false,
+      inboxSerial: 0, threadSerial: 0, inboxBusy: false, threadBusy: false,
+      drafts: new Map(), topic: SUPPORT_TOPICS[0], mobileChat: false, lastInboxAt: 0, lastStatusAt: Date.now(),
+      sending: false, statusBusy: false, readBusy: false,
+    };
+  }
+  return supportSession;
+}
+
+function resetSupport() {
+  if (supportTimer !== null) window.clearInterval?.(supportTimer);
+  supportTimer = null;
+  supportSession = null;
+}
+
+function supportUnread() {
+  return Number(supportContext()?.unread || 0);
+}
+
+function supportBadge(scope = "support", count = supportUnread()) {
+  const total = count + (["combined","notices"].includes(scope) ? getParticipantNotices().count : 0);
+  return `<span class="notice-badge support-unread-badge" data-support-badge="${scope}" aria-hidden="true"${total ? "" : " hidden"}>${total > 99 ? "99+" : total}</span>`;
+}
+
+function updateSupportUnread(count, notify = false) {
+  const ctx = supportContext();
+  if (!ctx || !Number.isFinite(Number(count))) return;
+  const previous = ctx.unread;
+  ctx.unread = Math.max(0, Number(count));
+  if (state.data) state.data.supportUnreadCount = ctx.unread;
+  for (const badge of app.querySelectorAll("[data-support-badge]")) {
+    const total = ctx.unread + (["combined","notices"].includes(badge.dataset.supportBadge) ? getParticipantNotices().count : 0);
+    badge.hidden = total === 0;
+    badge.textContent = total > 99 ? "99+" : String(total);
+    const button = badge.closest("button");
+    if (button) {
+      const label = badge.dataset.supportBadge === "combined" ? "Minha conta" : badge.dataset.supportBadge === "notices" ? "Avisos" : "Suporte";
+      button.setAttribute("aria-label", total ? `${label} · ${total} ${total === 1 ? "aviso pendente" : "avisos pendentes"}` : label);
+    }
+  }
+  if (notify && state.tab !== "support" && ctx.unread > previous) toast(ctx.role === "admin" ? "Você recebeu uma nova mensagem no suporte." : "A administração enviou uma mensagem no suporte.");
+}
+
+const supportIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5H5l1.5-4A7.5 7.5 0 1 1 20 11.5Z"/><path d="M9 10h6m-6 4h4"/></svg>';
+
+function supportWhatsAppUrl(topic) {
+  const subject = SUPPORT_TOPICS.includes(topic) ? topic : "Outros";
+  const text = `Olá! Sou usuário do FUTSCORES e gostaria de falar sobre: ${subject}. Aguardo retorno assim que possível. Obrigado!`;
+  return "https://wa.me/5585988709060?text=" + encodeURIComponent(text);
+}
+
+function renderSupportShortcut() {
+  return `<button class="account-notices-shortcut support-shortcut" type="button" data-tab="support"><span class="notice-shortcut-icon" aria-hidden="true">${supportIcon}</span><span><strong>Central de suporte</strong><small>${state.user.role === "admin" ? "Atenda e converse com os participantes" : "Converse com a administração pelo chat ou WhatsApp"}</small></span>${supportBadge()}<span class="notice-shortcut-arrow" aria-hidden="true">›</span></button>`;
+}
+
+function supportPath(ctx) {
+  return ctx.role === "admin" ? (ctx.selected ? `/api/support/conversation/${ctx.selected}` : null) : "/api/support/messages";
+}
+
+function supportDraft(ctx) {
+  const key = ctx.role === "admin" ? ctx.selected : ctx.owner;
+  if (!ctx.drafts.has(key)) ctx.drafts.set(key, {message:"", topic:ctx.topic, attempt:null});
+  return ctx.drafts.get(key);
+}
+
+function supportTopicOptions(value) {
+  return SUPPORT_TOPICS.map(topic => `<option value="${escapeText(topic)}"${topic === value ? " selected" : ""}>${escapeText(topic)}</option>`).join("");
+}
+
+function renderSupportInboxBody(ctx) {
+  if (ctx.inboxError) return `<p class="support-error" role="alert">${escapeText(ctx.inboxError)}</p>`;
+  if (!ctx.inboxLoaded) return '<p class="empty-note">Carregando conversas…</p>';
+  if (!ctx.inbox.length) return `<p class="empty-note">${ctx.query ? "Nenhum participante encontrado." : "Nenhuma conversa iniciada. Pesquise um participante para enviar a primeira mensagem."}</p>`;
+  return `<div class="support-inbox-list">${ctx.inbox.map(thread => `<button type="button" class="support-thread-item${Number(ctx.selected) === Number(thread.userId) ? " active" : ""}" data-support-user="${Number(thread.userId)}">
+    <span class="support-thread-avatar" aria-hidden="true">${escapeText(initials(thread.name || "U"))}</span>
+    <span class="support-thread-copy"><strong>${escapeText(thread.name)}</strong><small>${escapeText(thread.email)}</small>
+      <span>${thread.lastId ? escapeText((thread.senderRole === "admin" ? "Você: " : "") + (thread.preview || "")) : "Iniciar conversa"}${thread.blocked ? " · Conta bloqueada" : ""}</span></span>
+    ${thread.unreadCount ? renderNoticeBadge(Number(thread.unreadCount)) : ""}
+  </button>`).join("")}</div>
+  <div class="support-pagination"><button class="member-action" type="button" data-support-page="${ctx.page-1}"${ctx.page<=1?" disabled":""}>Anterior</button><span>Página ${ctx.page}</span><button class="member-action" type="button" data-support-page="${ctx.page+1}"${!ctx.moreInbox?" disabled":""}>Próxima</button></div>`;
+}
+
+function renderSupportMessages(ctx) {
+  if (ctx.threadError && !ctx.loaded) return `<p class="support-error" role="alert">${escapeText(ctx.threadError)}</p>`;
+  if (!ctx.loaded) return '<p class="empty-note">Carregando mensagens…</p>';
+  if (!ctx.messages.length) return '<div class="support-empty-chat"><span class="support-empty-icon">'+supportIcon+'</span><strong>Inicie uma conversa</strong><p>Conte como podemos ajudar. A administração responderá assim que possível.</p></div>';
+  return ctx.messages.map(message => {
+    const mine = message.senderRole === ctx.role;
+    return `<article class="support-message${mine ? " mine" : " received"}" data-support-message-id="${Number(message.id)}">
+      <div class="support-message-meta"><strong>${mine ? "Você" : ctx.role === "admin" ? escapeText(ctx.participant?.name || "Participante") : "Administração FUTSCORES"}</strong><span>${escapeText(message.topic)}</span></div>
+      <p>${escapeText(message.message)}</p><time>${escapeText(formatNoticeDate(message.createdAt))}</time>
+    </article>`;
+  }).join("");
+}
+
+function renderSupport() {
+  const ctx = supportContext();
+  const admin = ctx.role === "admin";
+  const selected = !admin || ctx.selected !== null;
+  const draft = supportDraft(ctx);
+  const inbox = admin ? `<aside class="panel support-inbox"><div class="support-inbox-heading"><h2>Conversas</h2><button class="member-action" type="button" data-support-refresh>Atualizar</button></div>
+    <form class="support-search" data-support-search><label class="visually-hidden" for="support-search-input">Buscar participante</label><input id="support-search-input" name="q" type="search" maxlength="100" placeholder="Nome ou e-mail" value="${escapeText(ctx.query)}"><button class="member-action" type="submit">Buscar</button></form>
+    <div data-support-inbox-body>${renderSupportInboxBody(ctx)}</div></aside>` : "";
+  const chat = selected ? `<section class="panel support-chat" aria-label="Conversa privada">
+    <div class="support-chat-heading">
+      ${admin ? '<button class="member-action support-back-inbox" type="button" data-support-back>← Conversas</button>' : ""}
+      <span class="support-chat-icon" aria-hidden="true">${supportIcon}</span>
+      <div><h2>${admin ? escapeText(ctx.participant?.name || "Participante") : "FUTSCORES · Atendimento"}</h2><span>${admin ? escapeText(ctx.participant?.email || "") : "Conversa privada com a administração"}</span></div>
+      <button class="member-action" type="button" data-support-refresh>Atualizar</button>
+    </div>
+    <div class="support-chat-history" data-support-scroll role="log" aria-label="Histórico de mensagens" aria-live="polite"><button class="member-action support-older" type="button" data-support-older${ctx.older ? "" : " hidden"}>Carregar mensagens anteriores</button><div class="support-message-list" data-support-messages>${renderSupportMessages(ctx)}</div></div>
+    <p class="support-error support-thread-feedback" data-support-thread-error role="status"${ctx.threadError && ctx.loaded ? "" : " hidden"}>${escapeText(ctx.threadError)}</p>
+    <form class="support-compose" data-support-compose>
+      <label class="support-topic-label">Assunto<select name="topic" data-support-topic>${supportTopicOptions(draft.topic)}</select></label>
+      <label class="support-message-label">Mensagem<textarea name="message" rows="3" maxlength="2000" required placeholder="Escreva sua mensagem…">${escapeText(draft.message)}</textarea></label>
+      <div class="support-compose-footer"><small>Não envie senhas, códigos de acesso ou dados bancários completos.</small><button class="save-button" type="submit"${ctx.sending ? " disabled" : ""}>Enviar mensagem <span aria-hidden="true">↑</span></button></div>
+    </form>
+  </section>` : '<section class="panel support-chat support-no-selection"><div class="support-empty-chat"><span class="support-empty-icon">'+supportIcon+'</span><strong>Selecione uma conversa</strong><p>Ou pesquise um participante para iniciar o atendimento.</p></div></section>';
+  return `<section class="support-page">
+    ${admin ? '<button class="auth-back-home support-return" type="button" data-tab="admin">← Voltar à administração</button>' : renderAccountNavigation("support")}
+    <div class="support-heading"><div><h1>Central de suporte</h1><p>${admin ? "Converse com os participantes de todas as temporadas." : "Precisa de ajuda com sua conta ou com um bolão? Fale conosco."}</p></div>${supportBadge()}</div>
+    ${admin ? "" : `<aside class="panel support-whatsapp"><div class="support-whatsapp-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M20.5 11.7A8.5 8.5 0 0 1 7.6 19L3 20.5l1.5-4.6a8.5 8.5 0 1 1 16-4.2Z"/><path d="M8 8c0 4 4 8 8 8l1.2-2.2-3-1.4-1.3 1c-1.4-.6-2.6-1.8-3.2-3.2l1-1.4-1.4-2.8L8 8Z"/></svg></div><div><h2>Atendimento via WhatsApp</h2><p>Responderemos assim que possível.</p><label class="support-whatsapp-topic">Assunto do atendimento<select data-support-whatsapp-topic>${supportTopicOptions(draft.topic)}</select></label></div><a class="primary-button support-whatsapp-action" data-support-whatsapp href="${escapeText(supportWhatsAppUrl(draft.topic))}" target="_blank" rel="noopener noreferrer">Abrir WhatsApp ↗</a></aside>`}
+    <div class="support-layout${admin ? " support-admin-layout" : ""}${ctx.mobileChat ? " support-chat-open" : ""}">${inbox}${chat}</div>
+  </section>`;
+}
+
+function refreshSupportInboxDOM(ctx) {
+  const host = app.querySelector("[data-support-inbox-body]");
+  if (!host || state.tab !== "support" || supportSession !== ctx) return;
+  host.innerHTML = renderSupportInboxBody(ctx);
+  bindSupportInbox();
+}
+
+function refreshSupportMessageDOM(ctx, mode = "after") {
+  if (supportSession !== ctx || state.tab !== "support") return;
+  const host = app.querySelector("[data-support-messages]");
+  const scroll = app.querySelector("[data-support-scroll]");
+  const older = app.querySelector("[data-support-older]");
+  if (!host || !scroll) return;
+  const oldHeight = scroll.scrollHeight, oldTop = scroll.scrollTop;
+  const atBottom = oldHeight - oldTop - scroll.clientHeight < 90;
+  host.innerHTML = renderSupportMessages(ctx);
+  if (older) older.hidden = !ctx.older;
+  const feedback = app.querySelector("[data-support-thread-error]");
+  if (feedback) { feedback.textContent = ctx.threadError; feedback.hidden = !ctx.threadError || !ctx.loaded; }
+  if (mode === "before") scroll.scrollTop = oldTop + scroll.scrollHeight - oldHeight;
+  else if (mode === "latest" || mode === "sent" || atBottom) scroll.scrollTop = scroll.scrollHeight;
+}
+
+function supportUnauthorized(error, ctx) {
+  if (error?.status !== 401 || supportSession !== ctx) return false;
+  clearAuthenticatedState();
+  renderAuth();
+  toast("Sua sessão expirou. Entre novamente para acessar o suporte.", true);
+  return true;
+}
+
+async function acknowledgeSupport(ctx) {
+  if (ctx.readBusy || state.tab !== "support" || document.visibilityState === "hidden" || (ctx.role === "admin" && !ctx.selected)) return;
+  const path = supportPath(ctx), serial = ctx.threadSerial;
+  const ids = ctx.messages.filter(m => m.senderRole !== ctx.role && !m.readAt).slice(-40).map(m => m.id);
+  if (!ids.length || !path) return;
+  ctx.readBusy = true;
+  try {
+    const result = await api(path + "/read", {method:"POST",body:JSON.stringify({ids})});
+    if (supportSession !== ctx) return;
+    updateSupportUnread(result.unreadCount);
+    if (ctx.threadSerial === serial) {
+      const set = new Set(ids);
+      ctx.messages.forEach(m => { if (set.has(m.id)) m.readAt = "read"; });
+      if (ctx.role === "admin") {
+        const thread = ctx.inbox.find(t => t.userId === ctx.selected);
+        if (thread) thread.unreadCount = Math.max(0, thread.unreadCount - ids.length);
+        refreshSupportInboxDOM(ctx);
+      }
+    }
+  } catch (error) { supportUnauthorized(error, ctx); /* Retry transient failures on the next foreground refresh. */ }
+  finally { ctx.readBusy = false; }
+}
+
+async function loadSupportInbox(force = false) {
+  const ctx = supportContext();
+  if (!ctx || ctx.role !== "admin" || state.tab !== "support" || (ctx.inboxBusy && !force)) return;
+  const serial = ++ctx.inboxSerial;
+  ctx.inboxBusy = true;
+  ctx.lastInboxAt = Date.now();
+  try {
+    const data = await api(`/api/support/inbox?q=${encodeURIComponent(ctx.query)}&page=${ctx.page}`);
+    if (supportSession !== ctx || ctx.inboxSerial !== serial || state.tab !== "support") return;
+    ctx.inbox = data.threads || [];
+    ctx.moreInbox = Boolean(data.hasMore);
+    ctx.inboxLoaded = true;
+    ctx.inboxError = "";
+    updateSupportUnread(data.unreadCount);
+    refreshSupportInboxDOM(ctx);
+  } catch (error) {
+    if (supportUnauthorized(error, ctx)) return;
+    if (supportSession === ctx && ctx.inboxSerial === serial) { ctx.inboxError = error.message; refreshSupportInboxDOM(ctx); }
+  } finally { if (ctx.inboxSerial === serial) ctx.inboxBusy = false; }
+}
+
+async function loadSupportThread(mode = "after") {
+  const ctx = supportContext();
+  if (!ctx || state.tab !== "support" || ctx.threadBusy) return;
+  const path = supportPath(ctx);
+  if (!path) return;
+  const serial = ctx.threadSerial;
+  if ((!ctx.loaded || !ctx.lastFetchedId) && mode !== "before") mode = "latest";
+  if (mode === "before" && (!ctx.older || !ctx.messages.length)) return;
+  const cursor = mode === "before" ? "?before=" + ctx.messages[0].id : mode === "after" && ctx.lastFetchedId ? "?after=" + ctx.lastFetchedId : "";
+  ctx.threadBusy = true;
+  try {
+    const data = await api(path + cursor);
+    if (supportSession !== ctx || ctx.threadSerial !== serial || state.tab !== "support") return;
+    const incoming = data.messages || [];
+    const byId = new Map(ctx.messages.map(m => [m.id,m]));
+    incoming.forEach(m => byId.set(m.id,m));
+    ctx.messages = [...byId.values()].sort((a,b) => a.id-b.id);
+    if (mode !== "before" && incoming.length) ctx.lastFetchedId = Math.max(ctx.lastFetchedId, incoming[incoming.length-1].id);
+    if (mode === "latest" || mode === "before") ctx.older = Boolean(data.hasMore);
+    ctx.participant = data.participant || ctx.participant;
+    ctx.threadError = "";
+    ctx.loaded = true;
+    updateSupportUnread(data.unreadCount);
+    if (incoming.length || mode !== "after" || ctx.messages.length === 0) refreshSupportMessageDOM(ctx, mode);
+    else {
+      const feedback = app.querySelector("[data-support-thread-error]");
+      if (feedback) feedback.hidden = true;
+    }
+    await acknowledgeSupport(ctx);
+  } catch (error) {
+    if (supportUnauthorized(error, ctx)) return;
+    if (supportSession === ctx && ctx.threadSerial === serial) { ctx.threadError = error.message; refreshSupportMessageDOM(ctx); }
+  } finally { if (ctx.threadSerial === serial) ctx.threadBusy = false; }
+}
+
+function bindSupportInbox() {
+  app.querySelectorAll("[data-support-user]").forEach(button => button.addEventListener("click", () => {
+    const ctx = supportContext();
+    const thread = ctx.inbox.find(t => t.userId === Number(button.dataset.supportUser));
+    if (!thread) return;
+    ctx.selected = thread.userId;
+    ctx.participant = {id:thread.userId,name:thread.name,email:thread.email};
+    ctx.messages = []; ctx.lastFetchedId = 0; ctx.older = false; ctx.loaded = false; ctx.threadError = "";
+    ctx.threadSerial++; ctx.threadBusy = false; ctx.mobileChat = true;
+    renderApp();
+    void loadSupportThread("latest");
+  }));
+  app.querySelectorAll("[data-support-page]").forEach(button => button.addEventListener("click", () => {
+    const ctx = supportContext();
+    if (button.disabled) return;
+    ctx.page = Number(button.dataset.supportPage);
+    void loadSupportInbox(true);
+  }));
+}
+
+function bindSupportEvents() {
+  if (state.tab !== "support") return;
+  const ctx = supportContext();
+  bindSupportInbox();
+  app.querySelector("[data-support-search]")?.addEventListener("submit", event => {
+    event.preventDefault();
+    ctx.query = event.currentTarget.elements.q.value.trim();
+    ctx.page = 1;
+    void loadSupportInbox(true);
+  });
+  app.querySelectorAll("[data-support-refresh]").forEach(button => button.addEventListener("click", () => {
+    if (ctx.role === "admin") void loadSupportInbox(true);
+    void loadSupportThread();
+  }));
+  app.querySelector("[data-support-back]")?.addEventListener("click", () => {
+    ctx.mobileChat = false;
+    ctx.selected = null; ctx.participant = null;
+    ctx.threadSerial++; ctx.threadBusy = false; ctx.messages = []; ctx.lastFetchedId = 0; ctx.older = false; ctx.loaded = false;
+    renderApp();
+    void loadSupportInbox(true);
+  });
+  app.querySelector("[data-support-older]")?.addEventListener("click", () => void loadSupportThread("before"));
+  const form = app.querySelector("[data-support-compose]");
+  if (!form) return;
+  const draft = supportDraft(ctx);
+  const messageInput = form.elements.message;
+  const topicInput = form.elements.topic;
+  messageInput.addEventListener("input", () => { draft.message = messageInput.value; });
+  const whatsappTopic = app.querySelector("[data-support-whatsapp-topic]");
+  const changeTopic = value => {
+    if (!SUPPORT_TOPICS.includes(value)) return;
+    draft.topic = value;
+    ctx.topic = value;
+    topicInput.value = value;
+    if (whatsappTopic) whatsappTopic.value = value;
+    const link = app.querySelector("[data-support-whatsapp]");
+    if (link) link.href = supportWhatsAppUrl(value);
+  };
+  topicInput.addEventListener("change", () => changeTopic(topicInput.value));
+  whatsappTopic?.addEventListener("change", () => changeTopic(whatsappTopic.value));
+  const scroller = app.querySelector("[data-support-scroll]");
+  if (scroller) scroller.scrollTop = scroller.scrollHeight;
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (ctx.sending || !supportPath(ctx)) return;
+    const message = messageInput.value.trim(), topic = topicInput.value;
+    if (!message || message.length > 2000 || !SUPPORT_TOPICS.includes(topic)) return;
+    const fingerprint = JSON.stringify([message, topic]);
+    if (draft.attempt?.fingerprint !== fingerprint) draft.attempt = {fingerprint, key:crypto.randomUUID()};
+    const path = supportPath(ctx), serial = ctx.threadSerial;
+    const button = form.querySelector("button[type=submit]");
+    ctx.sending = true;
+    if (button) button.disabled = true;
+    try {
+      const result = await api(path, {method:"POST",body:JSON.stringify({message,topic,requestKey:draft.attempt.key})});
+      if (supportSession !== ctx) return;
+      if (draft.message.trim() === message && draft.topic === topic) draft.message = "";
+      draft.attempt = null;
+      if (state.tab === "support" && ctx.threadSerial === serial) {
+        // Display the sent message immediately, but do not advance the
+        // server-fetch cursor past a reply arriving at the same time.
+        if (result.message && !ctx.messages.some(m => m.id === result.message.id)) {
+          ctx.messages.push(result.message);
+          ctx.messages.sort((a,b) => a.id-b.id);
+          ctx.loaded = true;
+          refreshSupportMessageDOM(ctx, "sent");
+        }
+        const activeInput = app.querySelector("[data-support-compose] textarea");
+        if (activeInput?.value.trim() === message) activeInput.value = "";
+        activeInput?.focus();
+        if (!ctx.threadBusy) await loadSupportThread();
+        if (ctx.role === "admin") void loadSupportInbox(true);
+      }
+      toast("Mensagem enviada.");
+    } catch (error) { if (!supportUnauthorized(error, ctx) && supportSession === ctx) toast(error.message, true); }
+    finally {
+      ctx.sending = false;
+      if (button) button.disabled = false;
+      // Navigation may have remounted the compose form while the send ran.
+      if (supportSession === ctx && state.tab === "support") {
+        const current = app.querySelector("[data-support-compose] button[type=submit]");
+        if (current) current.disabled = false;
+      }
+    }
+  });
+}
+
+async function pollSupport() {
+  if (!state.user || document.visibilityState === "hidden") return;
+  const ctx = supportContext();
+  if (state.tab === "support") {
+    if (ctx.role === "admin" && Date.now() - ctx.lastInboxAt >= 30_000 && !ctx.inboxBusy) void loadSupportInbox();
+    await loadSupportThread();
+    return;
+  }
+  if (ctx.role !== "admin" || ctx.statusBusy || Date.now() - ctx.lastStatusAt < 60_000) return;
+  ctx.lastStatusAt = Date.now();
+  ctx.statusBusy = true;
+  try {
+    const result = await api("/api/support/status");
+    if (supportSession === ctx && state.user?.id === ctx.owner) updateSupportUnread(result.unreadCount, true);
+  } catch (error) { supportUnauthorized(error, ctx); /* Keep the previous badge on a temporary network error. */ }
+  finally { ctx.statusBusy = false; }
+}
+
+function ensureSupportPolling() {
+  if (!supportContext() || supportTimer !== null || typeof window.setInterval !== "function") return;
+  supportTimer = window.setInterval(() => void pollSupport(), 15_000);
+}
+
 function renderAccountNavigation(section = state.accountSection) {
-  const items = [["overview", "Visão geral"], ["notices", "Avisos"], ["agenda", "Agenda"], ["wallet", "Carteira"], ["pools", "Meus bolões"], ["profile", "Meu perfil"]];
-  const count = getParticipantNotices().count;
+  const items = [["overview", "Visão geral"], ["notices", "Avisos"], ["agenda", "Agenda"], ["wallet", "Carteira"], ["pools", "Meus bolões"], ["profile", "Meu perfil"], ["support", "Suporte"]];
+  const count = getParticipantNotices().count + supportUnread();
   return `<nav class="account-tabs" aria-label="Minha conta">${items.map(([key, label]) =>
-    `<button type="button" data-account-section="${key}" class="${section === key ? "active" : ""}" ${key === "notices" ? ` aria-label="Avisos${count ? ` · ${count} pendentes` : ""}"` : ""} ${section === key ? 'aria-current="page"' : ""}>${label}${key === "notices" ? renderNoticeBadge(count) : ""}</button>`
+    `<button type="button" data-account-section="${key}" class="${section === key ? "active" : ""}" ${key === "notices" ? ` aria-label="Avisos${count ? ` · ${count} pendentes` : ""}"` : ""} ${section === key ? 'aria-current="page"' : ""}>${label}${key === "notices" ? supportBadge("notices") : key === "support" ? supportBadge() : ""}</button>`
   ).join("")}</nav>`;
 }
 
@@ -2562,8 +2939,8 @@ function renderAccount() {
   const filtered = pools.filter(pool => filter === "all" || pool.status === filter);
   const active = pools.filter(pool => pool.status === "active");
   const cards = (items) => `<div class="account-pool-grid">${items.length ? items.map(renderAccountPoolCard).join("") : '<p class="empty-note">Nenhuma participação nesta lista.</p>'}</div>`;
-  const noticeCount = getParticipantNotices().count;
-  const overview = `<button class="account-notices-shortcut" type="button" data-account-section="notices"><span class="notice-shortcut-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></svg></span><span><strong>Central de avisos</strong><small>${noticeCount ? `${noticeCount} ${noticeCount === 1 ? "pendência atual" : "pendências atuais"}` : "Consulte seus avisos e atualizações"}</small></span><span class="notice-shortcut-arrow" aria-hidden="true">›</span></button>
+  const noticeCount = getParticipantNotices().count + supportUnread();
+  const overview = `${renderSupportShortcut()}<button class="account-notices-shortcut" type="button" data-account-section="notices"><span class="notice-shortcut-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></svg></span><span><strong>Central de avisos</strong><small>${noticeCount ? `${noticeCount} ${noticeCount === 1 ? "pendência atual" : "pendências atuais"}` : "Consulte seus avisos e atualizações"}</small></span><span class="notice-shortcut-arrow" aria-hidden="true">›</span></button>
     <section class="account-metrics-section"><div class="account-section-title"><h2>Meu desempenho</h2><button class="member-action" type="button" data-account-refresh>Atualizar</button></div>
       <div class="account-metrics">${metrics.map(([label, value]) => `<article class="account-metric"><span>${label}</span><strong>${value}</strong></article>`).join("")}</div>
       <p class="subtle">Pontuação e acertos das participações elegíveis; títulos apenas de bolões encerrados. Premiações efetivamente registradas.</p>
@@ -3504,10 +3881,12 @@ function renderApp() {
     && activeNav === "picks"
     && state.data.round.status === "finished"
     && Boolean(state.data.finishedRound);
-  const mainContent = activeNav === "boloes"
+  const mainContent = activeNav === "support"
+    ? renderSupport()
+    : activeNav === "boloes"
     ? renderLoggedPoolCatalog()
     : activeNav === "admin"
-    ? `<section class="admin-title"><p class="eyebrow">Painel de controle</p><h1>Administração</h1><p class="round-subtitle">Organize rodadas, jogos, placares e pagamentos.</p></section>${renderAdmin()}`
+    ? `<section class="admin-title"><p class="eyebrow">Painel de controle</p><h1>Administração</h1><p class="round-subtitle">Organize rodadas, jogos, placares e pagamentos.</p></section>${renderSupportShortcut()}${renderAdmin()}`
     : activeNav === "picks"
       ? showFinalReportOnly
         ? `${renderCompetitionJoinPanel()}${renderPoolSelector()}${renderFinishedRoundAnnouncement()}`
@@ -3526,11 +3905,12 @@ function renderApp() {
     ["ranking", `<svg viewBox="0 0 24 24" focusable="false"><path d="M8 21h8m-4-4v4m-5-17h10v5a5 5 0 0 1-10 0V4Z"/><path d="M7 6H4v2a4 4 0 0 0 4 4m9-6h3v2a4 4 0 0 1-4 4"/></svg>`, "Classificação"],
     ["history", `<svg viewBox="0 0 24 24" focusable="false"><path d="M3 12a9 9 0 1 0 2.64-6.36L3 8"/><path d="M3 4v4h4m5-1v5l3 2"/></svg>`, "Histórico"],
     ...(isAdmin ? [["wallet", `<svg viewBox="0 0 24 24" focusable="false"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 9h18m-5 5h2"/></svg>`, "Carteira"]] : [["account", `<svg viewBox="0 0 24 24" focusable="false"><circle cx="12" cy="8" r="4"/><path d="M4 21v-2a8 8 0 0 1 16 0v2"/></svg>`, "Minha conta"]]),
+    ...(isAdmin ? [["support", supportIcon, "Suporte"]] : []),
     ...(isAdmin ? [["admin", `<svg viewBox="0 0 24 24" focusable="false"><path d="M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8Z"/><path d="m19.4 15 .1.1 1.4 1.1-1.4 2.4-1.7-.7a8 8 0 0 1-1.6.9l-.3 1.8h-2.8l-.3-1.8a8 8 0 0 1-1.6-.9l-1.7.7-1.4-2.4 1.4-1.1a7 7 0 0 1 0-1.9l-1.4-1.1 1.4-2.4 1.7.7a8 8 0 0 1 1.6-.9l.3-1.8h2.8l.3 1.8a8 8 0 0 1 1.6.9l1.7-.7 1.4 2.4-1.4 1.1a7 7 0 0 1 0 1.8Z"/></svg>`, "Administração"]] : []),
   ];
-  const mobileNavLabels = { picks: "Palpites", boloes: "Bolões", ranking: "Ranking", history: "Histórico", account: "Conta", wallet: "Carteira", admin: "Admin" };
-  const highlightedNav = !isAdmin && activeNav === "wallet" ? "account" : activeNav;
-  const noticeCount = isAdmin ? 0 : getParticipantNotices().count;
+  const mobileNavLabels = { picks: "Palpites", boloes: "Bolões", ranking: "Ranking", history: "Histórico", account: "Conta", wallet: "Carteira", admin: "Admin", support: "Suporte" };
+  const highlightedNav = !isAdmin && ["wallet","support"].includes(activeNav) ? "account" : activeNav;
+  const noticeCount = isAdmin ? 0 : getParticipantNotices().count + supportUnread();
   const headerWalletBalance = Number(
     state.data?.walletBalanceCents ?? state.walletData?.balanceCents ?? 0,
   );
@@ -3538,8 +3918,8 @@ function renderApp() {
     <header class="app-header${isAdmin ? "" : " player-header"}">
       <a class="brand" href="/">FUT<span>//</span>SCORES</a>
       <nav class="app-nav" aria-label="Navegação principal">
-        ${navItems.map(([tab, icon, label]) => `<button data-tab="${tab}" class="${highlightedNav === tab ? "active" : ""}" aria-label="${label}${tab === "account" && noticeCount ? ` · ${noticeCount} avisos pendentes` : ""}" title="${label}" ${highlightedNav === tab ? 'aria-current="page"' : ""}>
-          <span class="nav-icon" aria-hidden="true">${icon}</span><span class="nav-label">${label}</span><span class="nav-label-mobile" aria-hidden="true">${mobileNavLabels[tab] || label}</span>${tab === "account" ? renderNoticeBadge(noticeCount) : ""}
+        ${navItems.map(([tab, icon, label]) => `<button data-tab="${tab}" class="${highlightedNav === tab ? "active" : ""}" aria-label="${label}${tab === "account" && noticeCount ? ` · ${noticeCount} avisos pendentes` : tab === "support" && supportUnread() ? ` · ${supportUnread()} mensagens não lidas` : ""}" title="${label}" ${highlightedNav === tab ? 'aria-current="page"' : ""}>
+          <span class="nav-icon" aria-hidden="true">${icon}</span><span class="nav-label">${label}</span><span class="nav-label-mobile" aria-hidden="true">${mobileNavLabels[tab] || label}</span>${tab === "account" ? supportBadge("combined") : tab === "support" ? supportBadge() : ""}
         </button>`).join("")}
       </nav>
       <div class="header-user">
@@ -3570,6 +3950,7 @@ function renderApp() {
   app.querySelectorAll("[data-account-section]").forEach(button => button.addEventListener("click", () => {
     const section = button.dataset.accountSection;
     if (section === "wallet") return void selectTab("wallet");
+    if (section === "support") return void selectTab("support");
     state.accountSection = section;
     if (state.tab === "account" && (state.accountData || ["notices", "agenda"].includes(section))) renderApp();
     else void selectTab("account");
@@ -3887,6 +4268,8 @@ function renderApp() {
     }
   });
   if (isAdmin && activeNav === "admin") bindAdminEvents();
+  bindSupportEvents();
+  ensureSupportPolling();
   const readOnlyPoolSection = activeNav === "picks" && hasActivePoolNavigation() && activePoolSection() !== "picks";
   // Consultar placares externos apenas enquanto os cartões de palpites estão visíveis.
   const showingLivePicks = activeNav === "picks" && !readOnlyPoolSection && !showFinalReportOnly;
@@ -3898,7 +4281,7 @@ function renderApp() {
 }
 
 async function selectTab(tab) {
-  if (["account", "ranking"].includes(tab) && state.tab === "picks" && hasUnsubmittedPicks()) {
+  if (["account", "ranking", "support"].includes(tab) && state.tab === "picks" && hasUnsubmittedPicks()) {
     toast("Conclua os placares e aguarde a confirmação de salvamento antes de trocar de aba.");
     return;
   }
@@ -3907,6 +4290,14 @@ async function selectTab(tab) {
   if (tab !== "ranking") state.compareOpen = false;
   if (tab !== "ranking") state.playerProfileId = null;
   try {
+    if (tab === "support") {
+      state.tab = "support";
+      const ctx = supportContext();
+      renderApp();
+      if (ctx.role === "admin") void loadSupportInbox(true);
+      void loadSupportThread(ctx.loaded ? "after" : "latest");
+      return;
+    }
     if (tab === "ranking") {
       if (state.tab !== "ranking") {
         if (state.data?.optimized) state.data = await fetchUserState();
@@ -4122,6 +4513,7 @@ async function syncUserState(force = false) {
     const brief = Boolean(state.data?.optimized && !["picks", "ranking"].includes(state.tab));
     const latest = await fetchUserState(requestedRoundId, Boolean(state.data?.optimized), brief);
     if (state.selectedPoolRoundId !== requestedRoundId || state.user?.id !== userId) return;
+    if (latest.supportUnreadCount !== undefined && state.tab !== "support") updateSupportUnread(latest.supportUnreadCount, true);
     showMatchReminderNotifications(latest.notifications || [], latest.round.id);
     observeWalletActivity(latest.walletActivity || []);
     if (latest.walletBalanceCents !== state.data?.walletBalanceCents ||
@@ -4162,13 +4554,14 @@ async function syncUserState(force = false) {
     state.syncErrorShown = false;
     const stillEditing = securityFormEditing() || state.withdrawalSubmitting || (["account", "wallet"].includes(state.tab) &&
       app.contains(document.activeElement) && document.activeElement?.matches("input, select, textarea"));
-    if (state.pendingRender && !state.loggedDetail && !stillEditing && !hasUnsubmittedPicks()) {
+    if (state.pendingRender && state.tab !== "support" && !state.loggedDetail && !stillEditing && !hasUnsubmittedPicks()) {
       state.pendingRender = false;
       renderApp();
     }
   } catch (error) {
     if (error.status === 401) {
       stopStateSync();
+      resetSupport();
       state.user = null;
       state.data = null;
       state.profileHistory = null;
@@ -4755,6 +5148,7 @@ function bindAdminEvents() {
 
 function clearAuthenticatedState() {
   stopStateSync();
+  resetSupport();
   shownWalletActivityIds.clear();
   shownMatchReminderIds.clear();
   state.withdrawalRequestKey = null;
@@ -4866,9 +5260,9 @@ async function start() {
 }
 
 window.addEventListener("hashchange", consumePasswordResetLink);
-window.addEventListener("focus", syncUserState);
+window.addEventListener("focus", () => { void syncUserState(); void pollSupport(); });
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible") syncUserState();
+  if (document.visibilityState === "visible") { syncUserState(); void pollSupport(); }
 });
 
 start();
