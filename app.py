@@ -1177,6 +1177,7 @@ def install_integrity_guards(db: Any) -> None:
 
 # Password recovery stores hashes, never the original recovery secrets.
 RESET_TTL = 30 * 60
+REGISTRATION_VERIFICATION_TTL = 24 * 60 * 60
 RESET_RESPONSE_DELAY = 1.2
 RECOVERY_NOTICE = "Se o e-mail estiver vinculado a uma conta elegível, enviaremos um link para redefinir a senha. Confira também o spam."
 RECOVERY_UNAVAILABLE = "Recuperação por e-mail temporariamente indisponível. Entre em contato: bolaofutscores@gmail.com."
@@ -1308,6 +1309,22 @@ def init_database() -> None:
             accepted_at TEXT NOT NULL,
             PRIMARY KEY(user_id, document_version)
         )""")
+
+        # Unconfirmed registrations never become participants or wallet accounts.
+        db.execute("""CREATE TABLE IF NOT EXISTS pending_registrations (
+            email TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            password_hash TEXT NOT NULL,
+            team TEXT NOT NULL,
+            phone TEXT,
+            pix_key TEXT,
+            policy_version TEXT NOT NULL REFERENCES legal_document_versions(version),
+            declaration_version TEXT NOT NULL,
+            declared_at TEXT NOT NULL,
+            token_hash TEXT NOT NULL UNIQUE,
+            expires_at BIGINT NOT NULL
+        )""")
+        db.execute("CREATE INDEX IF NOT EXISTS pending_registration_expiry ON pending_registrations(expires_at)")
 
         if not db.execute(
             "SELECT 1 FROM app_settings WHERE key = 'teams_seeded'"
@@ -6873,6 +6890,106 @@ class FutScoresHandler(BaseHTTPRequestHandler):
     def _auth_clear_cookie(self) -> dict[str, str]:
         return {"Set-Cookie": "futscores_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0" + self._secure_cookie_suffix()}
 
+    def _registration_mail_allowed(self, email: str) -> bool:
+        return auth_rate_allowed([
+            ("registration-ip:" + self._auth_client_key(), 3600, 20),
+            ("registration-global", 3600, 100),
+        ]) and auth_rate_allowed([
+            ("registration-minute:" + email, 60, 1),
+            ("registration-hour:" + email, 3600, 5),
+        ])
+
+    def _send_registration_email(self, email: str, token: str, origin: str) -> bool:
+        link = f"{origin}/#confirmar-email={token}"
+        message = (
+            "Você está criando uma conta no FUTSCORES.\n\n"
+            f"Para confirmar seu e-mail, abra o link:\n{link}\n\n"
+            "Informe a senha que você escolheu no cadastro na página do FUTSCORES. "
+            "O link é válido por 24 horas e só pode ser usado uma vez. "
+            "Se você não solicitou este cadastro, ignore a mensagem. "
+            "Nunca compartilhe o link ou a senha.\n\nEquipe FUTSCORES"
+        )
+        try:
+            send_account_email(email, "FUTSCORES — Confirme seu e-mail", message)
+            return True
+        except Exception as exc:
+            print("FUTSCORES: falha no envio da confirmação:", type(exc).__name__)
+            return False
+
+    def _email_resend(self, body: dict[str, object]) -> None:
+        email = body.get("email")
+        email = email.strip().lower() if isinstance(email, str) else ""
+        password = body.get("password")
+        if not valid_account_email(email) or not isinstance(password, str) or not 8 <= len(password) <= 1024:
+            self._send(HTTPStatus.BAD_REQUEST, {"error": "Informe seu e-mail e a senha escolhida no cadastro."})
+            return
+        origin = recovery_origin()
+        if not origin or not account_mail_configured():
+            self._send(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "Envio de confirmação temporariamente indisponível. Tente novamente mais tarde."})
+            return
+        if not self._registration_mail_allowed(email):
+            self._send(HTTPStatus.TOO_MANY_REQUESTS, {"error": "Aguarde pelo menos um minuto antes de solicitar outro envio."})
+            return
+        token = secrets.token_urlsafe(32)
+        digest = hashlib.sha256(token.encode()).hexdigest()
+        pending = None
+        with connect_db() as db:
+            now = int(time.time())
+            db.execute("DELETE FROM pending_registrations WHERE expires_at<=?", (now,))
+            candidate = db.execute("SELECT * FROM pending_registrations WHERE email=? AND expires_at>?", (email, now)).fetchone()
+            if candidate and password_matches(password, candidate["password_hash"]):
+                # Compare the previous token to avoid changing a concurrently replaced registration.
+                pending = db.execute("""UPDATE pending_registrations SET token_hash=?, expires_at=?
+                    WHERE email=? AND token_hash=? AND expires_at>? RETURNING email""",
+                    (digest, now + REGISTRATION_VERIFICATION_TTL, email, candidate["token_hash"], now)).fetchone()
+        if pending and not self._send_registration_email(email, token, origin):
+            self._send(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "Não foi possível enviar a confirmação. Tente novamente mais tarde."})
+            return
+        self._send(HTTPStatus.OK, {"ok": True, "message": "Se houver um cadastro pendente com os dados informados, enviaremos um novo link. Confira também o spam. Se seu cadastro expirou, faça o cadastro novamente."})
+
+    def _email_verify(self, body: dict[str, object]) -> None:
+        if not auth_rate_allowed([("verify-registration-ip:" + self._auth_client_key(), 900, 20)]):
+            self._send(HTTPStatus.TOO_MANY_REQUESTS, {"error": "Muitas tentativas. Aguarde alguns minutos."})
+            return
+        token, password = body.get("token"), body.get("password")
+        invalid = "Link inválido ou expirado. Reenvie a confirmação ou faça o cadastro novamente."
+        if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}", token):
+            self._send(HTTPStatus.BAD_REQUEST, {"error": invalid})
+            return
+        if not isinstance(password, str) or not 8 <= len(password) <= 1024:
+            self._send(HTTPStatus.BAD_REQUEST, {"error": "Informe a senha escolhida no cadastro."})
+            return
+        digest = hashlib.sha256(token.encode()).hexdigest()
+        status, result = HTTPStatus.BAD_REQUEST, {"error": invalid}
+        with connect_db() as db:
+            if not DATABASE_URL:
+                db.execute("BEGIN IMMEDIATE")
+            pending = db.execute("SELECT * FROM pending_registrations WHERE token_hash=? AND expires_at>?" +
+                (" FOR UPDATE" if DATABASE_URL else ""), (digest, int(time.time()))).fetchone()
+            if pending:
+                if not password_matches(password, pending["password_hash"]):
+                    result = {"error": "A senha informada não corresponde à senha escolhida no cadastro."}
+                elif not db.execute("SELECT 1 FROM teams WHERE name=?", (pending["team"],)).fetchone():
+                    result = {"error": "O time escolhido não está mais disponível. Faça o cadastro novamente."}
+                else:
+                    # Consume and create the account in the same transaction; no session before proof.
+                    consumed = db.execute("DELETE FROM pending_registrations WHERE token_hash=? AND expires_at>? RETURNING email",
+                        (digest, int(time.time()))).fetchone()
+                    if consumed:
+                        user = db.execute("""INSERT INTO users(name,email,password_hash,team,phone,pix_key)
+                            VALUES (?,?,?,?,?,?) ON CONFLICT DO NOTHING RETURNING id""",
+                            tuple(pending[k] for k in ("name","email","password_hash","team","phone","pix_key"))).fetchone()
+                        if user:
+                            uid = user["id"]
+                            db.execute("""INSERT INTO registration_declarations(user_id,minimum_age,declaration_version,declared_at)
+                                VALUES (?,18,?,?)""", (uid, pending["declaration_version"], pending["declared_at"]))
+                            db.execute("""INSERT INTO registration_policy_acceptances(user_id,document_version,terms_accepted,privacy_acknowledged,accepted_at)
+                                VALUES (?,?,1,1,?)""", (uid, pending["policy_version"], pending["declared_at"]))
+                            status, result = HTTPStatus.OK, {"ok": True}
+                        else:
+                            status, result = HTTPStatus.CONFLICT, {"error": "Este e-mail já está cadastrado. Entre na sua conta."}
+        self._send(status, result)
+
     def _password_forgot(self, body: dict[str, object]) -> None:
         started = time.monotonic()
         email = body.get("email")
@@ -7015,7 +7132,7 @@ class FutScoresHandler(BaseHTTPRequestHandler):
         participation_match = re.fullmatch(
             r"/api/competitions/(\d+)/participation", path
         )
-        if path not in ("/api/login", "/api/register", "/api/logout", "/api/wallet/deposits", "/api/wallet/withdrawals", "/api/password/forgot", "/api/password/reset", "/api/password/change", "/api/password/logout-all") and not participation_match:
+        if path not in ("/api/login", "/api/register", "/api/logout", "/api/wallet/deposits", "/api/wallet/withdrawals", "/api/password/forgot", "/api/password/reset", "/api/password/change", "/api/password/logout-all", "/api/email/resend", "/api/email/verify") and not participation_match:
             self._send(HTTPStatus.NOT_FOUND, {"error": "Rota não encontrada."})
             return
         try:
@@ -7024,6 +7141,12 @@ class FutScoresHandler(BaseHTTPRequestHandler):
             self._send(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
             return
 
+        if path == "/api/email/resend":
+            self._email_resend(body)
+            return
+        if path == "/api/email/verify":
+            self._email_verify(body)
+            return
         if path == "/api/password/forgot":
             self._password_forgot(body)
             return
@@ -7252,47 +7375,53 @@ class FutScoresHandler(BaseHTTPRequestHandler):
             if "passwordConfirmation" in body and body["passwordConfirmation"] != password:
                 self._send(HTTPStatus.BAD_REQUEST, {"error": "As senhas não coincidem."})
                 return
-            authenticated_hash = hash_password(password)
-            try:
-                with connect_db() as db:
-                    if not db.execute(
-                        "SELECT 1 FROM teams WHERE name = ?", (team,)
-                    ).fetchone():
-                        self._send(HTTPStatus.BAD_REQUEST, {"error": "Escolha um time da lista."})
-                        return
-                    cursor = db.execute(
-                        """
-                        INSERT INTO users(name, email, password_hash, team, phone, pix_key)
-                        VALUES (?, ?, ?, ?, ?, ?) RETURNING id
-                        """,
-                        (name, email, authenticated_hash, team, phone, pix_key),
-                    )
-                    user_id = cursor.fetchone()[0]
-                    accepted_at = datetime.now(timezone.utc).isoformat()
-                    db.execute(
-                        """INSERT INTO registration_declarations(user_id, minimum_age, declaration_version, declared_at)
-                           VALUES (?, 18, ?, ?)""",
-                        (user_id, AGE_DECLARATION_VERSION, accepted_at),
-                    )
-                    db.execute(
-                        """INSERT INTO legal_document_versions(version, document_html, reviewed, archived_at)
-                           VALUES (?, ?, ?, ?) ON CONFLICT(version) DO NOTHING""",
-                        (policy_version, policy_html, int(policy_reviewed), accepted_at),
-                    )
-                    db.execute(
-                        """INSERT INTO registration_policy_acceptances(user_id, document_version,
-                               terms_accepted, privacy_acknowledged, accepted_at)
-                           VALUES (?, ?, 1, 1, ?)""",
-                        (user_id, policy_version, accepted_at),
-                    )
-            except DB_INTEGRITY_ERRORS:
-                self._send(HTTPStatus.CONFLICT, {"error": "Este e-mail já está cadastrado."})
+            with connect_db() as db:
+                if not db.execute("SELECT 1 FROM teams WHERE name=?", (team,)).fetchone():
+                    self._send(HTTPStatus.BAD_REQUEST, {"error": "Escolha um time da lista."})
+                    return
+                if db.execute("SELECT 1 FROM users WHERE LOWER(email)=?", (email,)).fetchone():
+                    self._send(HTTPStatus.CONFLICT, {"error": "Este e-mail já está cadastrado."})
+                    return
+            origin = recovery_origin()
+            if not origin or not account_mail_configured():
+                self._send(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "Envio de confirmação temporariamente indisponível. Tente novamente mais tarde."})
                 return
+            if not self._registration_mail_allowed(email):
+                self._send(HTTPStatus.TOO_MANY_REQUESTS, {"error": "Aguarde pelo menos um minuto antes de solicitar outro cadastro ou reenvio."})
+                return
+            token = secrets.token_urlsafe(32)
+            digest = hashlib.sha256(token.encode()).hexdigest()
+            accepted_at = datetime.now(timezone.utc).isoformat()
+            authenticated_hash = hash_password(password)
+            with connect_db() as db:
+                now = int(time.time())
+                db.execute("DELETE FROM pending_registrations WHERE expires_at<=?", (now,))
+                db.execute("""INSERT INTO legal_document_versions(version,document_html,reviewed,archived_at)
+                    VALUES (?,?,?,?) ON CONFLICT(version) DO NOTHING""",
+                    (policy_version, policy_html, int(policy_reviewed), accepted_at))
+                db.execute("""INSERT INTO pending_registrations(email,name,password_hash,team,phone,pix_key,
+                    policy_version,declaration_version,declared_at,token_hash,expires_at)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(email) DO UPDATE SET
+                    name=excluded.name,password_hash=excluded.password_hash,team=excluded.team,
+                    phone=excluded.phone,pix_key=excluded.pix_key,policy_version=excluded.policy_version,
+                    declaration_version=excluded.declaration_version,declared_at=excluded.declared_at,
+                    token_hash=excluded.token_hash,expires_at=excluded.expires_at""",
+                    (email,name,authenticated_hash,team,phone,pix_key,policy_version,
+                     AGE_DECLARATION_VERSION,accepted_at,digest,now + REGISTRATION_VERIFICATION_TTL))
+            sent = self._send_registration_email(email, token, origin)
+            self._send(HTTPStatus.ACCEPTED, {"verificationRequired": True, "emailSent": sent})
+            return
         else:
             with connect_db() as db:
                 user = db.execute(
                     "SELECT * FROM users WHERE email = ?", (email,)
                 ).fetchone()
+                if user is None:
+                    pending = db.execute("SELECT password_hash FROM pending_registrations WHERE email=? AND expires_at>?",
+                                         (email, int(time.time()))).fetchone()
+                    if pending and password_matches(password, pending["password_hash"]):
+                        self._send(HTTPStatus.FORBIDDEN, {"error": "Confirme seu e-mail antes de entrar.", "code": "EMAIL_VERIFICATION_REQUIRED"})
+                        return
                 if user is None or not password_matches(password, user["password_hash"]):
                     self._send(HTTPStatus.UNAUTHORIZED, {"error": "E-mail ou senha incorretos."})
                     return

@@ -3439,3 +3439,15 @@ a { color: inherit; text-decoration: none; }
   .competition-cover.has-cover-logo { grid-template-columns: minmax(0, 1fr) minmax(65px, 29%); }
   .player-round-hero .round-metrics > span { padding-inline: 5px; }
 }
+
+
+/* Confirmação de e-mail: reutiliza o layout responsivo da recuperação de acesso. */
+.auth-recovery-card .demo-note .verification-register-link {
+  display: inline;
+  margin: 0;
+  padding: 0;
+  text-align: left;
+  font-size: inherit;
+}
+.auth-card > .primary-button:disabled { opacity: .6; cursor: wait; transform: none; }
+.fee-head .fee-caption { min-width: 0; overflow-wrap: anywhere; }

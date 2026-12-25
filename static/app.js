@@ -38,6 +38,7 @@ async function api(path, options = {}) {
   if (!response.ok) {
     const error = new Error(payload.error || "Não foi possível concluir a solicitação.");
     error.status = response.status;
+    error.code = payload.code;
     throw error;
   }
   return payload;
@@ -299,7 +300,7 @@ function renderLoggedPoolCatalog() {
 }
 
 function renderCompetitionJoinPanel() {
-  const competitions = state.data.availableCompetitions || [];
+  const competitions = (state.data.availableCompetitions || []).filter(competition => competition.status !== "paid");
   if (!competitions.length) return "";
   const walletBalance = Number(state.data.walletBalanceCents || 0);
   return `<section class="competition-signup-list" aria-label="Inscrições para campeonatos">
@@ -685,6 +686,89 @@ function renderPasswordResetSuccess() {
   });
 }
 
+function openEmailVerification(email = "", notice = "") {
+  stopStateSync();
+  state.recoveryMode = "verify-pending";
+  state.recoveryToken = null;
+  state.recoveryEmail = email;
+  state.recoveryNotice = notice;
+  state.authNotice = "";
+  renderAuth();
+}
+
+function renderEmailVerification() {
+  const confirmed = state.recoveryMode === "verify-success";
+  const verifying = state.recoveryMode === "verify-link";
+  app.innerHTML = `<main class="auth-recovery-page">
+    <a class="brand" href="/" aria-label="Fut Scores — início">FUT<span>//</span>SCORES</a>
+    <section class="auth-card auth-recovery-card${confirmed ? " auth-recovery-success" : ""}">
+      ${confirmed ? '<div class="auth-reset-success-icon" aria-hidden="true">✓</div>' : '<button type="button" class="auth-back-home" data-verification-login>← Voltar para o login</button>'}
+      <p class="eyebrow">Segurança da conta</p>
+      <h2 id="verify-email-title" tabindex="-1">${confirmed ? "E-mail confirmado com sucesso!" : verifying ? "Confirme seu cadastro" : "Confirme seu e-mail"}</h2>
+      <p class="auth-recovery-description">${confirmed ? "Sua conta está pronta. Entre usando o e-mail e a senha escolhidos no cadastro." : verifying ? "Por segurança, informe a senha escolhida no cadastro para confirmar sua conta." : "Seu cadastro só será ativado após a confirmação pelo link de e-mail. O link é válido por 24 horas."}</p>
+      ${state.recoveryNotice ? `<p class="account-security-notice" role="status">${escapeText(state.recoveryNotice)}</p>` : ""}
+      ${confirmed ? '<button class="primary-button" type="button" data-verification-login>Voltar para o login</button>' : `
+        <form id="email-verification-form">
+          ${verifying ? "" : `<div class="field"><label for="verification-email">E-mail do cadastro</label><input id="verification-email" name="email" type="email" autocomplete="email" maxlength="254" required value="${escapeText(state.recoveryEmail || "")}"></div>`}
+          ${accountPasswordField("verification-password", "password", "Senha escolhida no cadastro", "current-password")}
+          <p class="auth-form-feedback" role="alert" hidden></p>
+          <button class="primary-button" type="submit">${verifying ? "Confirmar meu e-mail" : "Reenviar confirmação"}</button>
+        </form>
+        ${verifying ? '<button type="button" class="auth-recovery-link" data-verification-resend>Solicitar outro link</button>' : '<p class="demo-note">Confira também a caixa de spam. Se o prazo expirou, <button type="button" class="auth-recovery-link verification-register-link" data-verification-register>faça o cadastro novamente</button>.</p>'}
+      `}
+    </section>
+  </main>${renderInstitutionalFooter()}`;
+  app.querySelector("#verify-email-title")?.focus();
+  bindPasswordVisibility();
+  app.querySelectorAll("[data-verification-login]").forEach(button => button.addEventListener("click", () => {
+    state.recoveryMode = null;
+    state.recoveryToken = null;
+    state.recoveryNotice = "";
+    state.register = false;
+    renderAuth();
+  }));
+  app.querySelector("[data-verification-resend]")?.addEventListener("click", () => openEmailVerification());
+  app.querySelector("[data-verification-register]")?.addEventListener("click", async () => {
+    state.recoveryMode = null;
+    state.recoveryToken = null;
+    state.recoveryNotice = "";
+    state.register = true;
+    if (!state.teams.length) {
+      try { state.teams = (await api("/api/teams")).teams || []; }
+      catch (error) { toast(error.message, true); }
+    }
+    renderAuth();
+  });
+  app.querySelector("#email-verification-form")?.addEventListener("submit", async event => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const button = form.querySelector("button[type=submit]");
+    if (button.disabled) return;
+    const feedback = form.querySelector(".auth-form-feedback");
+    const payload = Object.fromEntries(new FormData(form).entries());
+    feedback.hidden = true;
+    button.disabled = true;
+    try {
+      if (verifying) {
+        payload.token = state.recoveryToken;
+        await api("/api/email/verify", {method:"POST", body:JSON.stringify(payload)});
+        clearAuthenticatedState();
+        state.recoveryMode = "verify-success";
+      } else {
+        const result = await api("/api/email/resend", {method:"POST", body:JSON.stringify(payload)});
+        state.recoveryEmail = payload.email;
+        state.recoveryNotice = result.message;
+      }
+      renderAuth();
+    } catch (error) {
+      feedback.textContent = error.message;
+      feedback.hidden = false;
+    } finally {
+      button.disabled = false;
+    }
+  });
+}
+
 function renderRecoveryAuth() {
   const resetting = state.recoveryMode === "reset";
   app.innerHTML = `<main class="auth-recovery-page">
@@ -811,6 +895,7 @@ function securityFormEditing() {
 function renderAuth() {
   stopMatchClockTimer();
   if (state.recoveryMode === "success") { renderPasswordResetSuccess(); return; }
+  if (state.recoveryMode?.startsWith("verify-")) { renderEmailVerification(); return; }
   if (state.recoveryMode) { renderRecoveryAuth(); return; }
   const register = state.register;
   const policyVersion = register ? String(document.querySelector('meta[name="futscores-policy-version"]')?.content || "") : "";
@@ -865,6 +950,7 @@ function renderAuth() {
               ${policyAvailable ? `<p class="auth-policy-version">Versão: ${escapeText(policyVersion.slice(0, 12))}${policyReviewed ? "" : " · Documento em revisão"}</p>` : '<p class="auth-policy-unavailable" role="alert">Documentos indisponíveis. Recarregue a página para continuar.</p>'}
             </fieldset>
           </div>` : ""}
+          ${register ? '<p class="demo-note">Você receberá um link de confirmação de e-mail para ativar seu cadastro.</p>' : '<button type="button" class="auth-recovery-link" data-email-resend>Reenviar confirmação de e-mail</button>'}
           <button class="primary-button" type="submit"${register && !policyAvailable ? " disabled" : ""}>${register ? "Criar meu perfil" : "Entrar no bolão"} <span aria-hidden="true">→</span></button>
           ${register ? "" : `<p class="demo-note">No site publicado, crie seu perfil pelo cadastro. A conta demo existe apenas no ambiente local.</p>`}
         </form>
@@ -897,6 +983,7 @@ function renderAuth() {
   });
   bindPasswordVisibility();
   app.querySelector("[data-forgot-password]")?.addEventListener("click", () => openPasswordRecovery(app.querySelector("#email")?.value || ""));
+  app.querySelector("[data-email-resend]")?.addEventListener("click", () => openEmailVerification(app.querySelector("#email")?.value || ""));
   app.querySelector("#auth-form").addEventListener("submit", submitAuth);
 }
 
@@ -918,6 +1005,8 @@ async function openInitialPlayerCatalog() {
 
 async function submitAuth(event) {
   event.preventDefault();
+  const button = event.currentTarget.querySelector?.("button[type=submit]");
+  if (button?.disabled) return;
   const form = new FormData(event.currentTarget);
   const payload = Object.fromEntries(form.entries());
   if (state.register) {
@@ -930,10 +1019,17 @@ async function submitAuth(event) {
     payload.privacyAcknowledged = payload.privacyAcknowledged === "on";
     payload.policyVersion = typeof payload.policyVersion === "string" ? payload.policyVersion : "";
   }
+  if (button) button.disabled = true;
   try {
     const result = await api(state.register ? "/api/register" : "/api/login", {
       method: "POST", body: JSON.stringify(payload),
     });
+    if (result.verificationRequired) {
+      openEmailVerification(payload.email, result.emailSent
+        ? "Enviamos o link de confirmação. Confira sua caixa de entrada."
+        : "Seu cadastro está pendente, mas o envio falhou. Aguarde um minuto e solicite um novo link.");
+      return;
+    }
     state.user = result.user;
     state.authNotice = "";
     state.adminSection = "overview";
@@ -965,7 +1061,13 @@ async function submitAuth(event) {
     renderApp();
     toast(`Bem-vindo(a), ${result.user.name}!`);
   } catch (error) {
+    if (error.code === "EMAIL_VERIFICATION_REQUIRED") {
+      openEmailVerification(payload.email, error.message);
+      return;
+    }
     toast(error.message, true);
+  } finally {
+    if (button) button.disabled = false;
   }
 }
 
@@ -1130,12 +1232,12 @@ function renderRoundHero() {
         <div class="round-alerts" data-round-alerts role="status" aria-live="polite">${renderRoundActionAlerts(round)}</div>
       </div>
       <aside class="fee-card" data-fee-card>
-        <div class="fee-head"><p class="fee-caption">Acumulado até agora</p><span class="fee-pill${paid ? " paid" : ""}">${paid ? "Pago" : "Pendente"}</span></div>
-        <strong class="fee-total" data-fee-total>${totalCollected}</strong>
+        <div class="fee-head"><p class="fee-caption">Premiação até o momento</p><span class="fee-pill${paid ? " paid" : ""}">${paid ? "Pago" : "Pendente"}</span></div>
+        <strong class="fee-total" data-fee-total>${formatCurrency(round.prizePoolCents || 0)}</strong>
         <div class="fee-details">
           <span><small>${isCompetition ? "Inscrição única da temporada" : "Participação por pessoa"}</small><strong data-fee-weekly>${fee}</strong></span>
           <span><small>${isCompetition ? "Sua inscrição" : "Sua participação"}</small><strong data-fee-user-paid>${userPaid}</strong></span>
-          <span><small>${isCompetition ? "Prêmio líquido da temporada" : "Prêmio líquido desta rodada"}</small><strong>${formatCurrency(round.prizePoolCents || 0)}</strong></span>
+          <span><small>Total arrecadado</small><strong data-fee-gross>${totalCollected}</strong></span>
           <span class="fee-deadline"><small>Fechamento · início do 1º jogo</small><strong data-fee-deadline>${formatRoundDeadline(round.paymentDeadline)}</strong></span>
         </div>
         <p class="fee-participants"><span data-fee-paid-count>${paidCount}</span> inscrição(ões) confirmada(s) · comissão administrativa de ${round.adminFeePercent || 0}%${isCompetition ? " sobre o total da temporada" : ""}</p>
@@ -2873,12 +2975,12 @@ function renderAdminRoundHero(round) {
     : `${round.paymentOpen ? "Prazo de pagamento aberto" : "Prazo de pagamento encerrado"} · ${confirmedParticipants.length}/${participants.length} pagamentos confirmados · ${pendingCount} ${pendingCount === 1 ? "pendente" : "pendentes"}`}</p>
     </div>
     <aside class="fee-card admin-fee-card">
-      <div class="fee-head"><p class="fee-caption">Acumulado até agora</p><span class="fee-pill paid">Confirmado</span></div>
-      <strong class="fee-total" data-fee-total>${formatCurrency(isCompetition ? round.competitionGrossCents || 0 : round.totalCollectedCents || 0)}</strong>
+      <div class="fee-head"><p class="fee-caption">Premiação até o momento</p><span class="fee-pill paid">Confirmado</span></div>
+      <strong class="fee-total" data-fee-total>${formatCurrency(round.prizePoolCents || 0)}</strong>
       <div class="fee-details">
         <span><small>${isCompetition ? "Inscrição única" : "Participação por pessoa"}</small><strong>${formatCurrency(round.prizeCents)}</strong></span>
         <span><small>Comissão do administrador</small><strong>${round.adminFeePercent}% · ${formatCurrency(isCompetition ? round.competitionAdminFeeCents || 0 : round.adminFeeCents || 0)}</strong></span>
-        <span><small>${isCompetition ? "Prêmio líquido da temporada" : "Prêmio líquido atual"}</small><strong>${formatCurrency(round.prizePoolCents || 0)}</strong></span>
+        <span><small>Total arrecadado</small><strong>${formatCurrency(isCompetition ? round.competitionGrossCents || 0 : round.totalCollectedCents || 0)}</strong></span>
         <span><small>Fechamento · 1º jogo</small><strong>${formatRoundDeadline(round.paymentDeadline)}</strong></span>
       </div>
       <p class="fee-participants">${confirmedParticipants.length}/${participants.length} ${isCompetition ? "inscrições" : "pagamentos"} confirmados</p>
@@ -3992,7 +4094,9 @@ function updateFeeCard() {
   updateRoundOverviewMetrics(round);
   card.closest(".round-hero").classList.toggle("payment-paid", paymentPaid);
   card.querySelector("[data-fee-total]").textContent =
-    formatCurrency(round.totalCollectedCents || 0);
+    formatCurrency(round.prizePoolCents || 0);
+  const gross = card.querySelector("[data-fee-gross]");
+  if (gross) gross.textContent = formatCurrency(round.totalCollectedCents || 0);
   card.querySelector("[data-fee-weekly]").textContent =
     formatCurrency(prizeCents);
   card.querySelector("[data-fee-user-paid]").textContent =
@@ -4707,12 +4811,14 @@ async function logout() {
 }
 
 function consumePasswordResetLink() {
+  const verifyPrefix = "#confirmar-email=";
   const resetPrefix = "#redefinir-senha=";
-  if (window.location?.hash?.startsWith(resetPrefix)) {
-    const token = window.location.hash.slice(resetPrefix.length);
+  const verifying = window.location?.hash?.startsWith(verifyPrefix);
+  if (verifying || window.location?.hash?.startsWith(resetPrefix)) {
+    const token = window.location.hash.slice((verifying ? verifyPrefix : resetPrefix).length);
     clearAuthenticatedState();
     state.recoveryToken = /^[A-Za-z0-9_-]{43}$/.test(token) ? token : "";
-    state.recoveryMode = "reset";
+    state.recoveryMode = verifying ? "verify-link" : "reset";
     if (!state.recoveryToken) state.recoveryNotice = "Link inválido. Solicite um novo link.";
     // The secret stays only in memory; never send it in a GET query or preserve it in history.
     window.history?.replaceState(null, "", window.location.pathname + window.location.search);
