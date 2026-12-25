@@ -213,6 +213,35 @@ function selectCatalogSeason(catalog, season) {
   state.publicFilter = season === view.current ? "active" : "all";
 }
 
+/* Identidade visual do campeonato, sem expor imagens em base64 na API otimizada. */
+function poolTheme(kind, name) {
+  if (kind !== "competition") return "pool-theme-weekly";
+  const label = String(name || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  if (/brasileir|copa do brasil|serie [ab]\b/.test(label)) return "pool-theme-brazil";
+  if (/libertadores|mundial|intercontinental/.test(label)) return "pool-theme-gold";
+  if (/champions|liga dos campeoes|sul.?americana/.test(label)) return "pool-theme-blue";
+  if (/europa league|liga europa/.test(label)) return "pool-theme-orange";
+  return "pool-theme-competition";
+}
+
+function poolLogoUrl(value) {
+  if (typeof value !== "string") return "";
+  // Only use stored image types and the same-origin logo endpoint.
+  return /^\/api\/pool-logo\/(?:competition|weekly)\/\d+$/.test(value) ||
+    /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/i.test(value) ? value : "";
+}
+
+function registeredPoolLogo(kind, id, direct) {
+  if (poolLogoUrl(direct)) return direct;
+  const key = kind === "competition" ? "competitions" : "weeklyRounds";
+  const item = (state.loggedCatalog?.[key] || []).find(entry => Number(entry.id) === Number(id));
+  return poolLogoUrl(item?.logoDataUrl);
+}
+
+function poolCoverLogo(logo, name, className = "pool-cover-logo") {
+  return logo ? `<img class="${className}" src="${escapeText(logo)}" alt="Logo de ${escapeText(name)}" loading="lazy" decoding="async">` : "";
+}
+
 function renderLoggedPoolCatalog() {
   const catalog = state.loggedCatalog || { competitions: [], weeklyRounds: [] };
   const seasonView = catalogSeasonView(catalog);
@@ -247,8 +276,9 @@ function renderLoggedPoolCatalog() {
       ? `${item.createdRounds || 0} de ${item.roundCount || 0} rodadas · ${item.participantCount || 0} participantes`
       : `${item.matchCount || 0} jogos · ${item.participantCount || 0} participantes`;
     const initials = String(item.name || "FS").split(/\s+/).slice(0, 2).map((part) => part[0]).join("").toUpperCase();
-    return `<article class="logged-pool-card ${item.status === "finished" ? "is-finished" : "is-active"}">
-      <div class="logged-pool-logo">${item.logoDataUrl ? `<img src="${escapeText(item.logoDataUrl)}" alt="Logo de ${escapeText(title)}" loading="lazy">` : `<span>${escapeText(initials || "FS")}</span>`}</div>
+    const logo = poolLogoUrl(item.logoDataUrl);
+    return `<article class="logged-pool-card pool-art-card ${poolTheme(item.kind, item.name)} ${item.status === "finished" ? "is-finished" : "is-active"}">
+      <div class="logged-pool-logo pool-card-mark">${logo ? poolCoverLogo(logo, title, "pool-card-logo-img") : `<span>${escapeText(initials || "FS")}</span>`}</div>
       <div class="logged-pool-info"><span class="logged-pool-status ${item.status}">${item.status === "finished" ? "Encerrado" : "Em andamento"}</span>
         <h3>${escapeText(title)}</h3><p>${escapeText(subtitle)}</p></div>
       <div class="logged-pool-meta"><span>Inscrição</span><strong>${fee}</strong>${action}<button type="button" class="logged-pool-detail-action" data-logged-pool-detail="${item.kind}:${item.id}">Ver jogos e classificação</button></div>
@@ -281,20 +311,25 @@ function renderCompetitionJoinPanel() {
       }[competition.status];
       const fee = Number(competition.entryFeeCents || 0);
       const enoughBalance = walletBalance >= fee;
-      return `<article class="panel competition-signup-card">
-        <div><p class="eyebrow">${stateLabel}</p><h2>${escapeText(competition.name)} · ${escapeText(competition.season)}</h2>
-          <p>Pagamento único de <strong>${formatCurrency(fee)}</strong> para toda a temporada. Após a taxa administrativa de 15%, o prêmio líquido é dividido em ${competition.payoutPercentages.map((percent) => `${percent}%`).join(" / ")} para as posições.</p>
+      const logo = registeredPoolLogo("competition", competition.id, competition.logoDataUrl);
+      const percentages = (competition.payoutPercentages || []).map(percent => `${escapeText(percent)}%`).join(" · ");
+      return `<article class="panel competition-signup-card competition-cover pool-art-card ${poolTheme("competition", competition.name)} cover-status-${competition.status}${logo ? " has-cover-logo" : ""}">
+        <div class="competition-cover-copy"><p class="eyebrow competition-cover-badge">${stateLabel}</p><h2>${escapeText(competition.name)} · ${escapeText(competition.season)}</h2>
+          <p>Pagamento único de <strong>${formatCurrency(fee)}</strong> para toda a temporada.</p>
+          <p class="competition-cover-prizes">Premiação: <strong>${percentages}</strong></p>
+          <p class="competition-cover-commission">Divisão do prêmio líquido por posição, após a comissão administrativa de 15%.</p>
           ${competition.status === "open" && competition.entryOpen
             ? `<p class="competition-signup-payment-note">Saldo da sua carteira: <strong>${formatCurrency(walletBalance)}</strong>. ${enoughBalance ? "Seu saldo é suficiente; o valor será descontado quando a administração confirmar sua inscrição." : `Faltam ${formatCurrency(fee - walletBalance)} para solicitar participação. Adicione saldo à carteira via Pix.`}</p>`
             : ""}
         </div>
-        ${competition.status === "open" && competition.entryOpen
+        ${logo ? `<div class="competition-cover-art">${poolCoverLogo(logo, competition.name)}</div>` : ""}
+        <div class="competition-cover-action">${competition.status === "open" && competition.entryOpen
           ? enoughBalance
             ? `<button class="save-button" type="button" data-join-competition="${competition.id}">Solicitar participação</button>`
             : `<button class="member-action" type="button" data-tab="wallet">Adicionar saldo</button>`
           : competition.status === "open"
             ? `<span class="competition-signup-status">Inscrições encerradas</span>`
-            : `<span class="competition-signup-status">${stateLabel}</span>`}
+            : `<span class="competition-signup-status">${stateLabel}</span>`}</div>
       </article>`;
     }).join("")}
   </section>`;
@@ -1033,6 +1068,31 @@ function bindPhoneMask(root) {
   });
 }
 
+function roundOverviewMetrics(round) {
+  const matches = Array.isArray(round.matches) ? round.matches : [];
+  const count = round.matchCount ?? matches.length;
+  const saved = matches.filter(match => match.pick).length;
+  return { count, saved, paid: round.paidCount ?? 0, percent: count ? Math.min(100, Math.round(saved / count * 100)) : 0 };
+}
+
+function updateRoundOverviewMetrics(round) {
+  if (!round) return;
+  const hero = app.querySelector(".player-round-hero");
+  if (!hero) return;
+  const {count, saved, paid, percent} = roundOverviewMetrics(round);
+  const setText = (selector, value) => {
+    const element = hero.querySelector(selector);
+    if (element) element.textContent = String(value);
+  };
+  setText("[data-round-game-count]", count);
+  setText("[data-round-saved-count]", saved + "/" + count);
+  setText("[data-round-paid-count]", paid);
+  setText("[data-round-progress-label]", saved + "/" + count);
+  setText("[data-round-progress-percent]", percent + "%");
+  const bar = hero.querySelector("[data-round-progress-bar]");
+  if (bar) { bar.value = percent; bar.textContent = percent + "%"; }
+}
+
 function renderRoundHero() {
   if (state.user.role === "admin") {
     const { selected } = adminRoundSelection(adminSeasonView());
@@ -1047,12 +1107,28 @@ function renderRoundHero() {
   const userPaid = formatCurrency(round.userPaidCents);
   const totalCollected = formatCurrency(round.totalCollectedCents || 0);
   const paid = round.paymentPaid;
+  const metrics = roundOverviewMetrics(round);
+  const kind = isCompetition ? "competition" : "weekly";
+  const logo = registeredPoolLogo(kind, isCompetition ? round.competitionId : round.id, round.logoDataUrl || (isCompetition ? state.data.competition?.logoDataUrl : ""));
   return `
-    <section class="round-hero${paid ? " payment-paid" : ""}">
-      <div class="round-hero-main">${round.logoDataUrl ? `<img class="round-pool-logo" src="${escapeText(round.logoDataUrl)}" alt="Logo do bolão">` : ""}<div><p class="eyebrow">${escapeText(round.dateRange)}</p><h1>${escapeText(round.name)}</h1>
-      <p class="round-subtitle">${matchCount} jogos · ${matches.filter((match) => match.pick).length} / ${matchCount} palpites · ${paidCount} participante(s) confirmado(s)</p>
-      <p class="round-eligibility${paid ? " eligible" : " ineligible"}">${paid ? `Você está confirmado(a) e concorrendo ${isCompetition ? "nesta temporada." : "nesta rodada."}` : "Pagamento pendente: seus palpites não entram na disputa nem na classificação."}</p>
-      <div class="round-alerts" data-round-alerts role="status" aria-live="polite">${renderRoundActionAlerts(round)}</div></div></div>
+    <section class="round-hero player-round-hero pool-art-card ${poolTheme(kind, round.competitionName || round.name)}${paid ? " payment-paid" : ""}">
+      <div class="round-hero-main">
+        <div class="round-overview-heading">
+          <div class="round-overview-title"><p class="eyebrow">${escapeText(round.dateRange)}</p><h1>${escapeText(round.name)}</h1></div>
+          ${logo ? poolCoverLogo(logo, round.competitionName || round.name, "round-overview-logo") : ""}
+        </div>
+        <div class="round-subtitle round-metrics">
+          <span><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m12 7 3 2v4l-3 2-3-2V9l3-2Z M9 9l-5-1m8 7v6m3-8 5 4"/></svg><strong data-round-game-count>${matchCount}</strong> jogos</span>
+          <span><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="4"/><path d="m7 12 3 3 7-7"/></svg><strong data-round-saved-count>${metrics.saved}/${matchCount}</strong> palpites</span>
+          <span><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3"/><path d="M2 20v-2a7 7 0 0 1 14 0v2m1-15a3 3 0 0 1 0 6m1 3a5 5 0 0 1 4 5v1"/></svg><strong data-round-paid-count>${paidCount}</strong><span class="round-metric-participants"> participantes confirmados</span></span>
+        </div>
+        <div class="round-overview-progress">
+          <div><span>Palpites: <strong data-round-progress-label>${metrics.saved}/${matchCount}</strong></span><strong data-round-progress-percent>${metrics.percent}%</strong></div>
+          <progress max="100" value="${metrics.percent}" class="pick-progress-bar" data-round-progress-bar aria-label="Progresso total de palpites salvos">${metrics.percent}%</progress>
+        </div>
+        <p class="round-eligibility${paid ? " eligible" : " ineligible"}"><span class="round-eligibility-icon" aria-hidden="true">${paid ? "✓" : "!"}</span><span>${paid ? `Você está confirmado(a) e concorrendo ${isCompetition ? "nesta temporada." : "nesta rodada."}` : "Pagamento pendente: seus palpites não entram na disputa nem na classificação."}</span></p>
+        <div class="round-alerts" data-round-alerts role="status" aria-live="polite">${renderRoundActionAlerts(round)}</div>
+      </div>
       <aside class="fee-card" data-fee-card>
         <div class="fee-head"><p class="fee-caption">Acumulado até agora</p><span class="fee-pill${paid ? " paid" : ""}">${paid ? "Pago" : "Pendente"}</span></div>
         <strong class="fee-total" data-fee-total>${totalCollected}</strong>
@@ -3357,7 +3433,7 @@ function renderApp() {
     state.data?.walletBalanceCents ?? state.walletData?.balanceCents ?? 0,
   );
   app.innerHTML = `
-    <header class="app-header">
+    <header class="app-header${isAdmin ? "" : " player-header"}">
       <a class="brand" href="/">FUT<span>//</span>SCORES</a>
       <nav class="app-nav" aria-label="Navegação principal">
         ${navItems.map(([tab, icon, label]) => `<button data-tab="${tab}" class="${highlightedNav === tab ? "active" : ""}" aria-label="${label}${tab === "account" && noticeCount ? ` · ${noticeCount} avisos pendentes` : ""}" title="${label}" ${highlightedNav === tab ? 'aria-current="page"' : ""}>
@@ -3368,10 +3444,14 @@ function renderApp() {
         ${!isAdmin ? `<button class="header-wallet-balance" type="button" data-tab="wallet" aria-label="Abrir carteira. Saldo disponível: ${formatCurrency(headerWalletBalance)}" title="Abrir minha carteira">
           <span class="header-wallet-icon" aria-hidden="true"><svg viewBox="0 0 24 24" focusable="false"><rect x="3" y="5" width="18" height="14" rx="2"></rect><path d="M3 9h18m-5 5h2"></path></svg></span>
           <span class="header-wallet-copy"><small>MEU SALDO</small><strong>${formatCurrency(headerWalletBalance)}</strong></span>
+          <span class="header-wallet-plus" aria-hidden="true">+</span>
         </button>` : ""}
-        <span class="team-user-icon" title="${escapeText(`${state.user.name} · ${state.user.team}`)}">${teamCrest(state.user.team, "avatar-crest")}</span>
-        <span class="header-user-name">${escapeText(state.user.name)}</span>
-        <button class="icon-button" id="logout" aria-label="Sair" title="Sair">↪</button></div>
+        ${!isAdmin ? `<button class="header-profile-button" type="button" data-tab="account" aria-label="Abrir minha conta" title="${escapeText(`${state.user.name} · ${state.user.team}`)}">
+          <span class="team-user-icon">${teamCrest(state.user.team, "avatar-crest")}</span>
+          <span class="header-user-name">${escapeText(state.user.name)}</span>
+          <svg class="header-profile-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 3 5 5-5 5"/></svg>
+        </button>` : `<span class="team-user-icon" title="${escapeText(`${state.user.name} · ${state.user.team}`)}">${teamCrest(state.user.team, "avatar-crest")}</span><span class="header-user-name">${escapeText(state.user.name)}</span>`}
+        <button class="icon-button${isAdmin ? "" : " header-logout-button"}" id="logout" aria-label="Sair" title="Sair">${isAdmin ? "↪" : '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 17H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5m4 12 5-5-5-5m-6 5h11"/></svg><span>Sair</span>'}</button></div>
     </header>
     <main class="page-wrap">${mainContent}
     </main>
@@ -3777,6 +3857,7 @@ function updatePickProgress() {
   if (!state.data || state.tab !== "picks") return;
   updateRoundActionAlerts();
   const round = state.data.round;
+  updateRoundOverviewMetrics(round);
   const progress = app.querySelector(".pick-progress");
   if (!progress) return;
   const openMatches = round.matches.filter(
@@ -3806,12 +3887,7 @@ function updatePickProgress() {
           ? "Todos os jogos desta rodada foram anulados"
         : "Não há jogos abertos para palpites"
     );
-  const matchCount = round.matchCount ?? round.matches.length;
-  const savedCount = round.matches.filter((match) => match.pick).length;
-  const subtitle = app.querySelector(".round-hero .round-subtitle");
-  if (subtitle) {
-    subtitle.textContent = `${matchCount} jogos · ${savedCount} / ${matchCount} palpites · ${(round.paidCount ?? 0)} participante(s) confirmado(s)`;
-  }
+
 }
 
 function scheduleMatchPickSave(card) {
@@ -3913,6 +3989,7 @@ function updateFeeCard() {
   if (!card || !state.data) return;
   const round = state.data.round;
   const { prizeCents, paymentPaid } = round;
+  updateRoundOverviewMetrics(round);
   card.closest(".round-hero").classList.toggle("payment-paid", paymentPaid);
   card.querySelector("[data-fee-total]").textContent =
     formatCurrency(round.totalCollectedCents || 0);

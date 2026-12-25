@@ -2770,7 +2770,7 @@ def preferred_active_round(
     available_ids = {row["id"] for row in available_rounds}
     if requested_round_id is not None and requested_round_id in available_ids:
         selected = db.execute(
-            f"SELECT {ROUND_FIELDS} FROM rounds WHERE id = ?",
+            f"SELECT {ROUND_FIELDS}, {pool_logo_projection('weekly')} FROM rounds WHERE id = ?",
             (requested_round_id,),
         ).fetchone()
         if selected:
@@ -2803,7 +2803,7 @@ def preferred_active_round(
     if selected_option is None:
         return None
     return db.execute(
-        f"SELECT {ROUND_FIELDS} FROM rounds WHERE id = ?", (selected_option["id"],)
+        f"SELECT {ROUND_FIELDS}, {pool_logo_projection('weekly')} FROM rounds WHERE id = ?", (selected_option["id"],)
     ).fetchone()
 
 
@@ -3482,7 +3482,7 @@ def make_state(
         available_competitions = []
         if user["role"] == "player":
             for item in db.execute(
-                f"SELECT {COMPETITION_FIELDS} FROM competitions WHERE status = 'active' ORDER BY id DESC"
+                f"SELECT {COMPETITION_FIELDS}, {pool_logo_projection('competition')} FROM competitions WHERE status = 'active' ORDER BY id DESC"
             ):
                 participant = db.execute(
                     """
@@ -3498,6 +3498,7 @@ def make_state(
                         "name": item["name"],
                         "season": item["season"],
                         "entryFeeCents": item["entry_fee_cents"],
+                        "logoDataUrl": item["logo_data_url"],
                         "walletBalanceCents": user_wallet_balance_cents,
                         "payoutPercentages": competition_payout_percentages(item),
                         "status": (
@@ -4014,6 +4015,11 @@ def make_state(
                     else None
                 ),
                 "competitionName": competition["name"] if competition else None,
+                "logoDataUrl": (
+                    f"/api/pool-logo/competition/{competition['id']}"
+                    if competition and competition["logo_data_url"]
+                    else active_round["logo_data_url"] if active_round and not competition else None
+                ),
                 "competitionSeason": competition["season"] if competition else None,
                 "seasonYear": state_round_season(active_round, competition["season"] if competition else None) if active_round else None,
                 "competitionRoundCount": (
@@ -6823,6 +6829,7 @@ class FutScoresHandler(BaseHTTPRequestHandler):
             "/static/style.css",
             "/static/app.js",
             "/static/futscores-logo.png",
+            "/static/pool-weekly-cover.webp",
             "/static/SofascoreSans-Bold.ttf",
         ):
             filename = Path(path).name
@@ -6831,6 +6838,7 @@ class FutScoresHandler(BaseHTTPRequestHandler):
                 ".css": "text/css; charset=utf-8",
                 ".js": "text/javascript; charset=utf-8",
                 ".png": "image/png",
+                ".webp": "image/webp",
                 ".ttf": "font/ttf",
             }[file_path.suffix]
         else:

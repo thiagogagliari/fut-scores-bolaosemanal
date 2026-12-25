@@ -3125,3 +3125,317 @@ a { color: inherit; text-decoration: none; }
 @media (max-width: 480px) {
   .auth-reset-success-icon { width: 62px; height: 62px; font-size: 32px; margin-bottom: 18px; }
 }
+
+/* FUTSCORES · identidade visual dos bolões e cabeçalho do participante.
+   Escopo exclusivo da área logada; os controles e fontes anteriores são mantidos. */
+.player-header {
+  min-height: 74px;
+  height: auto;
+  gap: clamp(10px, 1.4vw, 24px);
+  padding: 7px clamp(16px, 2.2vw, 34px);
+  border-bottom-color: #1b4246;
+  background: #06131beb;
+}
+.player-header .brand { flex: 0 0 auto; font-size: clamp(19px, 1.65vw, 26px); }
+.player-header .header-user { min-width: 0; gap: 12px; }
+.player-header .header-wallet-balance {
+  flex: 0 0 auto;
+  min-height: 48px;
+  gap: 9px;
+  padding: 7px 9px 7px 11px;
+  border: 1px solid #1b7652;
+  border-radius: 12px;
+  background: linear-gradient(145deg, #0a3024, #0a1f1c);
+}
+.player-header .header-wallet-balance:hover { background: #104130; border-color: #32dc8b; transform: none; }
+.player-header .header-wallet-icon { display: grid; color: var(--green); width: 21px; height: 21px; }
+.player-header .header-wallet-copy { gap: 4px; min-width: 0; }
+.player-header .header-wallet-copy small { font-size: 8px; color: #d3e5dd; }
+.player-header .header-wallet-copy strong { color: var(--green); font-size: 15px; white-space: nowrap; }
+.header-wallet-plus {
+  display: grid; place-items: center; flex: 0 0 auto; width: 25px; height: 25px;
+  border-radius: 7px; background: var(--green); color: #052117; font-size: 21px; line-height: 1;
+}
+.header-profile-button {
+  display: flex; align-items: center; min-width: 0; gap: 8px;
+  padding: 3px 7px; border: 1px solid transparent; border-radius: 10px;
+  background: transparent; color: #eef8fb; text-align: left;
+}
+.header-profile-button:hover { border-color: #315360; background: #102630; }
+.player-header .header-profile-button .team-user-icon {
+  display: grid; place-items: center; width: 43px; height: 43px; flex: 0 0 43px;
+  border: 1px solid #47656e; border-radius: 50%; background: #101e27;
+}
+.player-header .header-profile-button .avatar-crest { width: 35px; height: 35px; }
+.player-header .header-profile-button .team-logo { inset: 0; width: 100%; height: 100%; }
+.player-header .header-user-name {
+  display: block; min-width: 0; max-width: 144px; font-size: 13px; line-height: 1.25;
+  font-weight: 800; color: #f3f7fa; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.header-profile-chevron { display: block; flex: 0 0 15px; width: 15px; height: 15px; fill: none; stroke: #a7c0c7; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.player-header .header-user .header-logout-button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  width: auto; min-height: 43px; height: auto; flex: 0 0 auto; padding: 9px 12px;
+  border: 1px solid #294653; border-radius: 9px; background: #0c1d27; color: #e5eff4;
+  font-size: 12px; white-space: nowrap;
+}
+.player-header .header-logout-button svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.player-header .header-logout-button:hover { border-color: #67818d; background: #142c37; }
+@media (min-width: 1241px) {
+  .player-header .app-nav { flex: 1 1 auto; justify-content: center; min-width: 0; gap: 4px; }
+  .player-header .app-nav button { min-width: 0; padding: 7px clamp(6px, 1vw, 17px); min-height: 56px; flex-direction: column; gap: 5px; color: #c7d6dc; font-size: 11px; }
+  .player-header .app-nav button.active { box-shadow: inset 0 -3px var(--green); color: var(--green); background: transparent; }
+  .player-header .app-nav button .nav-icon { width: 21px; height: 21px; }
+}
+@media (max-width: 760px) {
+  .player-header {
+    display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, auto);
+    grid-template-areas: "brand wallet" "profile logout"; min-height: 0;
+    padding: 8px max(10px, env(safe-area-inset-right, 0px)) 7px max(10px, env(safe-area-inset-left, 0px));
+    gap: 5px 10px;
+  }
+  .player-header .brand { grid-area: brand; font-size: clamp(16px, 4.5vw, 21px); justify-self: start; letter-spacing: -.8px; }
+  .player-header .header-user { display: contents; }
+  .player-header .header-wallet-balance { grid-area: wallet; justify-self: end; min-width: 0; min-height: 41px; padding: 5px 7px; gap: 6px; border-radius: 10px; max-width: min(185px, 51vw); }
+  .player-header .header-wallet-icon { width: 17px; height: 17px; }
+  .player-header .header-wallet-copy { gap: 3px; }
+  .player-header .header-wallet-copy small { font-size: 7px; }
+  .player-header .header-wallet-copy strong { font-size: clamp(10px, 3.1vw, 13px); line-height: 1.1; white-space: normal; overflow-wrap: anywhere; }
+  .player-header .header-wallet-plus { width: 21px; height: 21px; font-size: 18px; border-radius: 6px; }
+  .player-header .header-profile-button { grid-area: profile; min-height: 42px; justify-self: start; max-width: 100%; gap: 7px; padding: 2px 4px 2px 0; }
+  .player-header .header-profile-button .team-user-icon { width: 35px; height: 35px; flex-basis: 35px; }
+  .player-header .header-profile-button .avatar-crest { width: 28px; height: 28px; }
+  .player-header .header-user-name { display: block; max-width: min(43vw, 220px); font-size: 12px; }
+  .player-header .header-user .header-logout-button { grid-area: logout; justify-self: end; min-height: 38px; padding: 6px 9px; border-color: transparent; background: transparent; }
+  .player-header .header-logout-button svg { width: 18px; height: 18px; }
+  html:has(.player-header) { scroll-padding-top: 116px; }
+  #app:has(.player-header) ~ .toast-region, body:has(.player-header) .toast-region { top: 112px; }
+}
+
+/* As cores seguem a identidade da competição; as logos são as cadastradas no site. */
+.pool-art-card {
+  --pool-base: #081d1d;
+  --pool-light: #10664a;
+  --pool-edge: #1c6858;
+  --pool-accent: #59eea5;
+  --pool-bg: radial-gradient(ellipse at 86% 15%, #0b573a, transparent 58%), linear-gradient(120deg, #061a1b 0%, #0a2b25 70%, #092a2c);
+}
+.pool-art-card.pool-theme-brazil {
+  --pool-base: #041d17;
+  --pool-edge: #2b8153;
+  --pool-accent: #ffdb58;
+  --pool-bg: linear-gradient(112deg, #061e18 8%, #063427 64%, #0c4b2c 83%, #0b3b3a);
+}
+.pool-art-card.pool-theme-gold {
+  --pool-edge: #8b733d; --pool-accent: #ffda88;
+  --pool-bg: radial-gradient(ellipse at 85% 25%, #6c4820, transparent 60%), linear-gradient(120deg, #1c1812, #352617);
+}
+.pool-art-card.pool-theme-blue {
+  --pool-edge: #3666a5; --pool-accent: #a6dafa;
+  --pool-bg: radial-gradient(ellipse at 89% 12%, #173b9a, transparent 60%), linear-gradient(120deg, #0a182d, #122d65);
+}
+.pool-art-card.pool-theme-orange {
+  --pool-edge: #995c36; --pool-accent: #ffba80;
+  --pool-bg: radial-gradient(ellipse at 85% 22%, #793714, transparent 60%), linear-gradient(120deg, #1b171a, #41241a);
+}
+.pool-art-card.pool-theme-weekly {
+  --pool-edge: #1a6652; --pool-accent: #53f7a3;
+  --pool-bg: linear-gradient(90deg, #041b19a8, #051b1d32, #041b19b8), url("/static/pool-weekly-cover.webp?v=1") center right / cover no-repeat #051b1d;
+}
+
+/* Faixa do campeonato no painel de palpites. */
+.competition-signup-list { gap: 13px; margin-bottom: 15px; }
+.competition-signup-card.competition-cover {
+  position: relative; isolation: isolate; overflow: hidden;
+  display: grid; grid-template-columns: minmax(0, 1fr); align-items: center;
+  gap: 13px 22px; min-height: 182px; padding: clamp(18px, 2.4vw, 32px);
+  border: 1px solid var(--pool-edge); border-radius: 15px;
+  background: var(--pool-bg);
+  box-shadow: 0 12px 24px #0003;
+}
+.competition-cover.has-cover-logo { grid-template-columns: minmax(0, 1fr) minmax(120px, 25%); }
+.competition-cover::before, .logged-pool-card.pool-theme-brazil::before {
+  content: ""; position: absolute; z-index: -1; pointer-events: none;
+  right: -5%; top: -40%; width: 55%; height: 190%;
+  background: linear-gradient(133deg, transparent 37%, #ffd34a 37%, #eab93f 43%, #1258a2 43%, #0c3581 55%, #e3bd44 55%, #f7d450 57%, transparent 57%);
+  opacity: .88;
+}
+.competition-cover:not(.pool-theme-brazil)::before {
+  background: linear-gradient(133deg, transparent 38%, #ffffff22 38%, #ffffff22 40%, transparent 40%, #ffffff13 43%, #ffffff13 55%, transparent 55%);
+  opacity: .9;
+}
+.competition-cover .competition-cover-copy { position: relative; z-index: 1; display: grid; min-width: 0; gap: 8px; }
+.competition-cover .competition-cover-badge {
+  justify-self: start; width: fit-content; max-width: 100%; padding: 7px 11px;
+  border: 1px solid #30eb87; border-radius: 9px; background: #061d17cd; color: #67f6a5;
+  line-height: 1.25; font-size: clamp(10px, 1.1vw, 13px); letter-spacing: 1px;
+}
+.competition-cover.cover-status-requested .competition-cover-badge { border-color: #bd9846; color: #ffe2a4; background: #221e12d9; }
+.competition-cover h2 { margin: 3px 0 0; color: #f7fffb; font-size: clamp(23px, 3.1vw, 43px); line-height: 1.07; letter-spacing: -.65px; overflow-wrap: anywhere; }
+.competition-cover p:not(.eyebrow) { color: #e2eee8; font-size: clamp(12px, 1.25vw, 16px); line-height: 1.5; }
+.competition-cover p strong { color: #fff; }
+.competition-cover .competition-cover-prizes { font-size: clamp(14px, 1.5vw, 20px); }
+.competition-cover .competition-cover-prizes strong { color: var(--pool-accent); font-size: 1.13em; }
+.competition-cover .competition-cover-commission, .competition-cover .competition-signup-payment-note { color: #c0d6d0; font-size: 11px; line-height: 1.45; }
+.competition-cover .competition-cover-art {
+  display: flex; align-items: center; justify-content: center; min-width: 0;
+  grid-column: 2; grid-row: 1 / span 2; align-self: stretch;
+  position: relative; isolation: isolate; z-index: 1;
+}
+.competition-cover-art::before {
+  position: absolute; z-index: -1; content: ""; width: min(100%, 225px); aspect-ratio: 1; border-radius: 50%;
+  background: radial-gradient(circle, #0a1a19d9 25%, #0a1a1944 58%, transparent 72%);
+}
+.competition-cover .pool-cover-logo {
+  display: block; width: 100%; height: clamp(128px, 15vw, 205px); max-width: 260px; object-fit: contain;
+  filter: drop-shadow(0 5px 12px #000b);
+}
+.competition-cover .competition-cover-action { grid-column: 1; display: flex; align-items: center; justify-content: flex-start; min-width: 0; }
+.competition-cover .competition-cover-action .save-button, .competition-cover .competition-cover-action .member-action { min-height: 40px; height: auto; white-space: normal; padding: 8px 15px; }
+.competition-cover .competition-signup-status { color: #c2e9d3; text-align: left; }
+.competition-cover.cover-status-paid .competition-cover-action { display: none; }
+.competition-cover.cover-status-paid .competition-cover-art { grid-row: 1; }
+.competition-cover:not(.has-cover-logo)::before { opacity: .28; }
+
+/* Rodada atual: progresso, situação da inscrição e painel financeiro. */
+.round-hero.player-round-hero {
+  position: relative; isolation: isolate; align-items: stretch;
+  grid-template-columns: minmax(0, 1.6fr) minmax(290px, 1fr);
+  gap: clamp(16px, 2vw, 26px); min-height: 0; height: auto; padding: clamp(18px, 2.5vw, 30px);
+  border-radius: 15px; border-color: var(--pool-edge);
+  background: var(--pool-bg); box-shadow: 0 12px 26px #0003;
+}
+.round-hero.player-round-hero.pool-theme-weekly {
+  background: linear-gradient(90deg, #061b1bcf 0%, #061b1b73 45%, #041a1bd9 73%), url("/static/pool-weekly-cover.webp?v=1") left center / 76% auto no-repeat #051b1b;
+}
+.player-round-hero .round-hero-main { display: grid; align-content: start; min-width: 0; gap: 12px; }
+.player-round-hero .round-overview-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; }
+.player-round-hero .round-overview-title { min-width: 0; }
+.player-round-hero .round-overview-logo { width: clamp(70px, 10vw, 125px); height: clamp(70px, 10vw, 125px); object-fit: contain; flex: 0 0 auto; filter: drop-shadow(0 4px 9px #000a); }
+.player-round-hero .eyebrow { font-size: 12px; color: #62f4a2; line-height: 1.4; }
+.player-round-hero h1 { margin: 6px 0 0; font-size: clamp(29px, 3.2vw, 48px); letter-spacing: -.9px; line-height: 1.08; overflow-wrap: anywhere; color: #f7fbfc; }
+.player-round-hero .round-metrics { display: flex; flex-wrap: wrap; gap: 7px; align-items: stretch; color: #e7f0f2; font-size: 12px; }
+.player-round-hero .round-metrics > span {
+  display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px;
+  min-height: 36px; min-width: 0; padding: 7px 9px; border: 1px solid #3a756c;
+  border-radius: 9px; background: #07292bcc; overflow-wrap: anywhere;
+}
+.player-round-hero .round-metrics svg { width: 19px; height: 19px; flex: 0 0 auto; fill: none; stroke: #c8eee5; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.player-round-hero .round-metrics strong { color: #fff; font-size: 13px; }
+.player-round-hero .round-metric-participants { min-width: 0; }
+.round-overview-progress { display: grid; gap: 6px; margin: 3px 0; }
+.round-overview-progress > div { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; color: #dfedeb; font-size: 13px; }
+.round-overview-progress > div strong { color: #fff; font-size: 13px; }
+.round-overview-progress progress {
+  width: 100%; height: 11px; margin: 0; overflow: hidden; border: 1px solid #416760;
+  border-radius: 999px; background: #25464b; accent-color: var(--green); appearance: none;
+}
+.round-overview-progress progress::-webkit-progress-bar { background: #25464b; border-radius: 999px; }
+.round-overview-progress progress::-webkit-progress-value { background: linear-gradient(90deg, #10c86b, #31f38e); border-radius: 999px; }
+.round-overview-progress progress::-moz-progress-bar { background: linear-gradient(90deg, #10c86b, #31f38e); border-radius: 999px; }
+.player-round-hero .round-eligibility { display: flex; align-items: center; gap: 8px; margin: 0; color: #f4c1b3; font-size: 13px; line-height: 1.45; }
+.player-round-hero .round-eligibility.eligible { color: #76efa8; }
+.round-eligibility-icon { display: grid; place-items: center; width: 22px; height: 22px; flex: 0 0 22px; border: 1.5px solid currentColor; border-radius: 50%; font-size: 13px; line-height: 1; }
+.player-round-hero .round-alerts { margin: 1px 0 0; gap: 7px; }
+.player-round-hero .round-alert { min-width: 0; padding: 10px 12px; gap: 8px; border-radius: 9px; border-color: #927336; background: #272313e8; color: #fff0bc; line-height: 1.4; font-size: 12px; }
+.player-round-hero .round-alert-mark { background: #ffd45e; width: 19px; height: 19px; flex-basis: 19px; font-size: 11px; }
+.player-round-hero .fee-card {
+  position: static; inset: auto; transform: none; width: 100%; height: auto; min-width: 0;
+  align-self: stretch; align-content: start; gap: 12px; padding: clamp(15px, 2vw, 24px);
+  border: 1px solid #72514a; border-radius: 13px; background: #111c1dee;
+  box-shadow: none;
+}
+.player-round-hero.payment-paid .fee-card { border-color: #338878; background: #052420e8; }
+.player-round-hero .fee-head { align-items: center; }
+.player-round-hero .fee-caption { font-size: 12px; line-height: 1.3; letter-spacing: .6px; color: #d8e6df; }
+.player-round-hero .fee-pill { font-size: 10px; padding: 5px 10px; }
+.player-round-hero .fee-pill.paid { border-color: #24d985; color: #5ef5a9; }
+.player-round-hero .fee-total { font-size: clamp(32px, 4vw, 49px); letter-spacing: -1px; overflow-wrap: anywhere; }
+.player-round-hero.payment-paid .fee-total { color: var(--green); text-shadow: none; }
+.player-round-hero .fee-details { grid-template-columns: minmax(0, 1fr); gap: 0; padding-top: 0; border-top-color: #367066; }
+.player-round-hero .fee-details > span { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, auto); gap: 10px; align-items: center; padding: 10px 0; border-bottom: 1px solid #38574fa0; }
+.player-round-hero .fee-details small { color: #c0d9d2; font-size: 10px; line-height: 1.4; letter-spacing: .25px; }
+.player-round-hero .fee-details strong { text-align: right; color: #f4f8f7; font-size: 14px; line-height: 1.3; overflow-wrap: anywhere; }
+.player-round-hero .fee-details .fee-deadline { grid-template-columns: minmax(0, 1fr); gap: 5px; border-bottom: 0; padding-bottom: 0; }
+.player-round-hero .fee-details .fee-deadline strong { text-align: left; font-size: 16px; }
+.player-round-hero .fee-participants { color: #b1c9c1; font-size: 10px; line-height: 1.5; }
+
+/* A mesma identidade também nos cards do catálogo logado. */
+.logged-pool-card.pool-art-card {
+  position: relative; isolation: isolate; overflow: hidden;
+  grid-template-columns: minmax(0, 1fr) minmax(64px, 104px);
+  align-items: center; gap: 12px; padding: 17px; background: var(--pool-bg);
+  border-color: var(--pool-edge); border-radius: 14px;
+}
+.logged-pool-card.pool-art-card .logged-pool-info { grid-column: 1; grid-row: 1; z-index: 1; }
+.logged-pool-card.pool-art-card .logged-pool-info h3 { font-size: clamp(15px, 1.5vw, 21px); line-height: 1.22; }
+.logged-pool-card.pool-art-card .logged-pool-info p { color: #c6d8dc; }
+.logged-pool-card.pool-art-card .logged-pool-logo {
+  grid-column: 2; grid-row: 1; justify-self: end; width: 100%; height: 85px;
+  background: #08191cb0; border-color: #ffffff22; padding: 6px; border-radius: 13px; overflow: hidden;
+}
+.logged-pool-card.pool-art-card .logged-pool-logo:has(img) { background: transparent; border-color: transparent; padding: 0; }
+.logged-pool-card.pool-art-card .logged-pool-logo img { width: 100%; height: 100%; object-fit: contain; filter: drop-shadow(0 4px 7px #000a); }
+.logged-pool-card.pool-art-card .logged-pool-meta { position: relative; z-index: 1; grid-column: 1 / -1; border-top-color: #ffffff30; }
+.logged-pool-card.pool-art-card .logged-pool-meta > span { color: #c5d7dc; }
+.logged-pool-card.pool-art-card.is-finished { border-color: #455765; background: linear-gradient(105deg, #111b23dd, #101b24e0), var(--pool-bg); }
+.logged-pool-card.pool-art-card.is-finished::before { opacity: .17; }
+@media (max-width: 960px) {
+  .round-hero.player-round-hero { grid-template-columns: minmax(0, 1fr); }
+  .competition-cover.has-cover-logo { grid-template-columns: minmax(0, 1fr) minmax(100px, 27%); }
+}
+@media (max-width: 760px) {
+  .competition-signup-list { gap: 10px; margin-bottom: 12px; }
+  .competition-signup-card.competition-cover { gap: 8px 10px; min-height: 0; padding: 16px 13px; border-radius: 13px; }
+  .competition-cover.has-cover-logo { grid-template-columns: minmax(0, 1fr) minmax(78px, 34%); }
+  .competition-cover .competition-cover-copy { gap: 6px; }
+  .competition-cover .competition-cover-badge { font-size: 9px; padding: 5px 6px; letter-spacing: .45px; }
+  .competition-cover h2 { font-size: clamp(19px, 5.6vw, 28px); letter-spacing: -.4px; overflow-wrap: anywhere; }
+  .competition-cover p:not(.eyebrow) { font-size: 12px; line-height: 1.4; }
+  .competition-cover .competition-cover-prizes { font-size: 12px; }
+  .competition-cover .competition-cover-commission, .competition-cover .competition-signup-payment-note { font-size: 10px; }
+  .competition-cover .pool-cover-logo { width: 100%; height: auto; max-height: 125px; }
+  .competition-cover .competition-cover-action { grid-column: 1/-1; }
+  .competition-cover .competition-cover-action button { max-width: 100%; }
+  .round-hero.player-round-hero, .round-hero.player-round-hero.payment-paid, .round-hero.player-round-hero.pool-theme-weekly {
+    display: grid; grid-template-columns: minmax(0, 1fr); min-height: 0; padding: 0; gap: 11px;
+    border: none; border-radius: 0; overflow: visible; background: none; box-shadow: none;
+  }
+  .player-round-hero .round-hero-main {
+    padding: 14px 12px; border: 1px solid var(--pool-edge); border-radius: 13px;
+    background: var(--pool-bg); gap: 10px;
+  }
+  .player-round-hero.pool-theme-weekly .round-hero-main {
+    background: linear-gradient(90deg, #031c1bb5, #041c1b40, #051d1b85), url("/static/pool-weekly-cover.webp?v=1") right top / auto 100% no-repeat #051b1b;
+  }
+  .player-round-hero h1 { font-size: clamp(23px, 6.1vw, 34px); letter-spacing: -.45px; }
+  .player-round-hero .eyebrow { font-size: 11px; }
+  .player-round-hero .round-overview-logo { width: 62px; height: 62px; }
+  .player-round-hero .round-metrics { gap: 5px; font-size: 10px; }
+  .player-round-hero .round-metrics > span { min-height: 30px; padding: 5px 6px; gap: 4px; border-radius: 7px; }
+  .player-round-hero .round-metrics svg { width: 15px; height: 15px; }
+  .player-round-hero .round-metrics strong { font-size: 11px; }
+  .round-overview-progress > div, .round-overview-progress > div strong { font-size: 11px; }
+  .round-overview-progress progress { height: 9px; }
+  .player-round-hero .round-eligibility { font-size: 11px; gap: 6px; }
+  .round-eligibility-icon { width: 19px; height: 19px; flex-basis: 19px; }
+  .player-round-hero .round-alert { padding: 7px 8px; font-size: 11px; }
+  .player-round-hero .round-alert-mark { width: 16px; height: 16px; flex-basis: 16px; }
+  .player-round-hero .fee-card { padding: 15px 13px; gap: 9px; border-radius: 13px; }
+  .player-round-hero .fee-caption { font-size: 11px; }
+  .player-round-hero .fee-total { font-size: 34px; }
+  .player-round-hero .fee-details > span { padding: 7px 0; gap: 7px; }
+  .player-round-hero .fee-details small { font-size: 10px; }
+  .player-round-hero .fee-details strong { font-size: 12px; }
+  .player-round-hero .fee-details .fee-deadline strong { font-size: 14px; }
+  .logged-pool-card.pool-art-card { padding: 13px; gap: 10px; grid-template-columns: minmax(0, 1fr) 72px; }
+  .logged-pool-card.pool-art-card .logged-pool-logo { height: 65px; }
+  .logged-pool-card.pool-art-card .logged-pool-info h3 { font-size: 16px; }
+}
+@media (max-width: 360px) {
+  .player-header .header-wallet-icon { display: none; }
+  .player-header .header-wallet-copy strong { font-size: 11px; }
+  .player-header .header-wallet-plus { width: 18px; height: 18px; }
+  .competition-cover.has-cover-logo { grid-template-columns: minmax(0, 1fr) minmax(65px, 29%); }
+  .player-round-hero .round-metrics > span { padding-inline: 5px; }
+}
