@@ -7274,7 +7274,21 @@ class FutScoresHandler(BaseHTTPRequestHandler):
         if path == "/":
             file_path = ROOT / "templates" / "index.html"
             content_type = "text/html; charset=utf-8"
+        elif path in ("/manifest.webmanifest", "/sw.js", "/pwa-offline"):
+            # Public PWA resources must work even before a database connection.
+            filename, content_type = {
+                "/manifest.webmanifest": ("static/manifest.webmanifest", "application/manifest+json; charset=utf-8"),
+                "/sw.js": ("static/pwa-sw.js", "text/javascript; charset=utf-8"),
+                "/pwa-offline": ("templates/pwa-offline.html", "text/html; charset=utf-8"),
+            }[path]
+            file_path = ROOT / filename
         elif path in (
+            "/static/pwa.css",
+            "/static/pwa.js",
+            "/static/pwa-icon-192.png",
+            "/static/pwa-icon-512.png",
+            "/static/pwa-icon-180.png",
+            "/static/pwa-icon-maskable.png",
             "/static/style.css",
             "/static/app.js",
             "/static/futscores-logo.png",
@@ -7308,7 +7322,13 @@ class FutScoresHandler(BaseHTTPRequestHandler):
             content = content.replace(b"{{POLICY_REVIEWED}}", b"1" if reviewed else b"0")
             self._send(HTTPStatus.OK, content, content_type, {"Cache-Control": "no-store"})
             return
-        headers = {"Cache-Control": "public, max-age=86400"} if parse_qs(urlsplit(self.path).query).get("v") else None
+        if path == "/sw.js":
+            # The root scope is deliberate; no long-lived HTTP caching for updates.
+            headers = {"Cache-Control": "no-store", "Service-Worker-Allowed": "/"}
+        elif path in ("/manifest.webmanifest", "/pwa-offline"):
+            headers = {"Cache-Control": "no-cache, max-age=0"}
+        else:
+            headers = {"Cache-Control": "public, max-age=86400"} if parse_qs(urlsplit(self.path).query).get("v") else None
         self._send(HTTPStatus.OK, content, content_type, headers)
 
     def _auth_client_key(self) -> str:

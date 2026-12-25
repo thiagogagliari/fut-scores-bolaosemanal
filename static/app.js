@@ -479,6 +479,8 @@ function showMatchReminderNotifications(notifications, roundId = state.data.roun
   toast(actionAlerts.join(" · "));
 }
 
+const pwaInstallIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v11m-4-4 4 4 4-4M4 16v4h16v-4"/></svg>';
+
 function renderInstitutionalFooter() {
   return `<footer class="footer institutional-footer">
     <a class="brand" href="/">FUT<span>//</span>SCORES</a>
@@ -490,6 +492,7 @@ function renderInstitutionalFooter() {
       <a href="/institucional#cookies">Cookies</a>
       <a href="/institucional#responsavel">Participação responsável · 18+</a>
       <a href="/institucional#contato">Contato</a>
+      <button type="button" class="pwa-footer-button" data-pwa-install aria-haspopup="dialog">${pwaInstallIcon} Instalar aplicativo</button>
     </nav>
   </footer>`;
 }
@@ -524,7 +527,7 @@ function renderPublicHome() {
     <main class="public-home page-wrap"><section class="public-hero"><div><p class="eyebrow">Temporadas · Campeonatos · Bolões</p>
       <h1>Seu futebol.<br><span>Seu palpite.</span><br>Sua disputa.</h1>
       <p>Acompanhe os bolões ativos, consulte temporadas encerradas e participe das próximas disputas do FUTSCORES.</p>
-      <button class="hero-cta" type="button" data-public-auth="register">Quero participar <span>→</span></button></div>
+      <div class="pwa-hero-actions"><button class="hero-cta" type="button" data-public-auth="register">Quero participar <span>→</span></button><button type="button" class="pwa-install-action" data-pwa-install aria-haspopup="dialog">${pwaInstallIcon} Instalar app</button></div></div>
       <div class="public-hero-stats"><div><strong>${activeCount}</strong><span>Ativos · ${escapeText(seasonView.selected === "unknown" ? "Sem ano" : seasonView.selected)}</span></div><div><strong>${finishedCount}</strong><span>Encerrados · ${escapeText(seasonView.selected === "unknown" ? "Sem ano" : seasonView.selected)}</span></div></div></section>
       <section class="public-catalog"><div class="public-catalog-heading"><div><p class="eyebrow">Explore as disputas</p><h2>Bolões do FUTSCORES</h2><p>Escolha um campeonato ou consulte os resultados de temporadas anteriores.</p></div>
       <div class="public-catalog-controls">${renderCatalogSeasonFilter(seasonView, "public")}<div class="public-filters" role="group" aria-label="Filtrar bolões">
@@ -3240,7 +3243,7 @@ function renderAccount() {
   const active = pools.filter(pool => pool.status === "active");
   const cards = (items) => `<div class="account-pool-grid">${items.length ? items.map(renderAccountPoolCard).join("") : '<p class="empty-note">Nenhuma participação nesta lista.</p>'}</div>`;
   const noticeCount = getParticipantNotices().count + supportUnread();
-  const overview = `${renderSupportShortcut()}<button class="account-notices-shortcut" type="button" data-account-section="notices"><span class="notice-shortcut-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></svg></span><span><strong>Central de avisos</strong><small>${noticeCount ? `${noticeCount} ${noticeCount === 1 ? "pendência atual" : "pendências atuais"}` : "Consulte seus avisos e atualizações"}</small></span><span class="notice-shortcut-arrow" aria-hidden="true">›</span></button>
+  const overview = `${renderSupportShortcut()}<button type="button" class="account-notices-shortcut pwa-install-card" data-pwa-install aria-haspopup="dialog"><span class="notice-shortcut-icon" aria-hidden="true">${pwaInstallIcon}</span><span><strong>Instalar aplicativo</strong><small>Acesse o FUTSCORES pela tela inicial</small></span><span class="notice-shortcut-arrow" aria-hidden="true">›</span></button><button class="account-notices-shortcut" type="button" data-account-section="notices"><span class="notice-shortcut-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></svg></span><span><strong>Central de avisos</strong><small>${noticeCount ? `${noticeCount} ${noticeCount === 1 ? "pendência atual" : "pendências atuais"}` : "Consulte seus avisos e atualizações"}</small></span><span class="notice-shortcut-arrow" aria-hidden="true">›</span></button>
     <section class="account-metrics-section"><div class="account-section-title"><h2>Meu desempenho</h2><button class="member-action" type="button" data-account-refresh>Atualizar</button></div>
       <div class="account-metrics">${metrics.map(([label, value]) => `<article class="account-metric"><span>${label}</span><strong>${value}</strong></article>`).join("")}</div>
       <p class="subtle">Pontuação e acertos das participações elegíveis; títulos apenas de bolões encerrados. Premiações efetivamente registradas.</p>
@@ -5578,6 +5581,9 @@ async function start() {
 
 window.addEventListener("hashchange", consumePasswordResetLink);
 window.addEventListener("focus", () => { void syncUserState(); void pollSupport(); });
+window.addEventListener("online", () => {
+  if (state.user) { void syncUserState(true); void pollSupport(true); }
+});
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible") { syncUserState(); void pollSupport(); }
 });

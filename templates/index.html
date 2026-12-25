@@ -4,19 +4,46 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#090d14">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="FUTSCORES">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <meta name="futscores-policy-version" content="{{POLICY_VERSION}}">
   <meta name="futscores-policy-reviewed" content="{{POLICY_REVIEWED}}">
   <meta name="description" content="Palpite, pontue e lidere. Seu bolão de futebol começa aqui.">
   <title>Fut Scores — Bolão Semanal</title>
   <link rel="icon" type="image/png" href="/static/futscores-logo.png?v=wallet-stage4-v66">
-  <link rel="apple-touch-icon" href="/static/futscores-logo.png?v=wallet-stage4-v66">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="apple-touch-icon" sizes="180x180" href="/static/pwa-icon-180.png">
   <link rel="stylesheet" href="/static/style.css?v=notifications-support-v96">
-  <script src="/static/app.js?v=notifications-support-v96" defer></script>
+  <link rel="stylesheet" href="/static/pwa.css?v=pwa-v1">
+  <script src="/static/pwa.js?v=pwa-v1" defer></script>
+  <script src="/static/app.js?v=pwa-stage-v97" defer></script>
 </head>
 <body>
   <div id="app">
     <div class="loading-screen"><span class="brand">FUT<span>//</span>SCORES</span><span class="loader"></span></div>
   </div>
   <div id="toast-region" class="toast-region" aria-live="polite"></div>
+  <p id="pwa-connection-status" role="status" aria-live="polite" hidden></p>
+  <dialog id="pwa-install-dialog" class="pwa-install-dialog" aria-labelledby="pwa-install-title">
+    <header>
+      <img src="/static/pwa-icon-192.png" width="57" height="57" alt="">
+      <div><h2 id="pwa-install-title">Instalar FUTSCORES</h2><p>Acesse o site pela tela inicial do seu dispositivo.</p></div>
+    </header>
+    <section data-pwa-platform="ios" hidden>
+      <h3>iPhone ou iPad</h3>
+      <ol><li>Abra o FUTSCORES no Safari.</li><li>No menu da página, toque em <strong>Compartilhar</strong>.</li><li>Escolha <strong>Adicionar à Tela de Início</strong>.</li><li>Se aparecer a opção <strong>Abrir como App da Web</strong>, ative-a e toque em Adicionar.</li></ol>
+    </section>
+    <section data-pwa-platform="android" hidden>
+      <h3>Celular Android</h3>
+      <ol><li>Abra o site no Chrome ou em outro navegador compatível.</li><li>Toque nos três pontos do menu.</li><li>Escolha <strong>Instalar app</strong> ou <strong>Adicionar à tela inicial</strong>, se disponível.</li><li>Confirme a instalação.</li></ol>
+    </section>
+    <section data-pwa-platform="desktop" hidden>
+      <h3>Computador</h3>
+      <ol><li>Abra o site no Chrome, Edge ou navegador compatível.</li><li>Procure o ícone de instalação na barra de endereço ou no menu do navegador.</li><li>Selecione a opção de instalar o FUTSCORES e confirme.</li></ol>
+    </section>
+    <p class="pwa-install-note">A disponibilidade da instalação depende do navegador e do dispositivo. Se não houver essa opção, continue usando o site normalmente.</p>
+    <button type="button" class="pwa-dialog-close" data-pwa-close>Entendi</button>
+  </dialog>
 </body>
 </html>
