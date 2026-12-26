@@ -1,0 +1,42 @@
+FUTSCORES — NOVO VISUAL DOS CARDS FINALIZADOS
+Base: versão settlement-v99 (liquidação automática segura).
+Este pacote NÃO inclui a correção anterior da API-Football.
+
+COMO APLICAR
+1. Extraia os arquivos na raiz do projeto (FORK), mantendo as pastas.
+2. Substitua os três arquivos do site:
+   static/app.js
+   static/style.css
+   templates/index.html
+   Os arquivos em tests/ são para testes locais.
+3. No PowerShell, na pasta FORK:
+   git add static/app.js static/style.css templates/index.html tests/test_final_match_cards.cjs tests/test_pwa.py
+   git commit -m "Melhora visual dos cards de partidas finalizadas"
+   git push
+4. Aguarde o deploy do Vercel e atualize a página (Ctrl+F5 no PC).
+   No celular, feche e reabra o aplicativo ou recarregue a página.
+
+ALTERAÇÕES
+- Palpite centralizado, com o placar abaixo em partidas finalizadas.
+- Painel de pontos, critérios acertados, destaque verde para placar exato, selo 2x.
+- Diferenciação entre acerto parcial, zero pontos e partida ainda sem resultado oficial.
+- Barras de distribuição de palpites com porcentagem e contagem já existentes.
+- Visual responsivo com quebra dos critérios em linhas conforme espaço disponível.
+- Relatório de rodada concluída usa o painel de pontos e preserva as comparações
+  com os vencedores. A distribuição continua nas telas em que já existia.
+- Removida a repetição textual dos mesmos critérios em cards que já exibem
+  o painel de pontos. As mensagens de jogo anulado, ausência de palpite,
+  falta de elegibilidade e espera de resultado continuam presentes.
+
+SEM MUDANÇAS
+- Backend app.py, API-Football, variáveis do Vercel, consultas ao banco,
+  autenticação, segurança, pagamentos, carteiras, premiações e regras de pontuação.
+- O painel usa os valores já calculados pelo servidor, sem aplicar o 2x novamente.
+- O restante da correção anterior do placar ao vivo não foi incorporado.
+
+TESTES
+11 suítes JavaScript aprovadas, incluindo o novo teste dos cards finalizados.
+3 testes de PWA em Python aprovados.
+Comparação binária do backend com a versão settlement-v99: idêntico.
+O Chromium local não iniciou nesta sessão; a conferência visual em
+navegador real e em produção deve ser feita após o deploy.

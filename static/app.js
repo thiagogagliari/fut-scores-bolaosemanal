@@ -1556,21 +1556,20 @@ function renderMatches() {
     const exactPick = !match.cancelled && match.pick !== null && match.homeResult !== null &&
       match.awayResult !== null && match.pick[0] === match.homeResult &&
       match.pick[1] === match.awayResult;
+    // Pontuação exclusivamente fornecida pelo servidor após o resultado oficial.
+    const earnedPoints = hasFinalScore && round.eligible && match.pick
+      ? renderFinalPickPoints(match.pickPoints ?? 0, match.pickBreakdown, exactPick, match.pickBoosted)
+      : "";
+    const earnedExact = Boolean(earnedPoints && exactPick && Number(match.pickPoints) > 0);
     const resultLine = match.cancelled
-      ? `<span class="match-result-note">Partida anulada. Os palpites foram preservados, mas este jogo não soma pontos.</span>`
-      : match.homeResult !== null && match.awayResult !== null
-      ? `<span class="match-criteria">${state.data.round.eligible && match.pick
-          ? `${match.pickPoints ?? 0} ponto(s) neste jogo${exactPick ? " · Placar exato!" : ""}${match.pickBoosted ? " · Bônus 2×" : ""} · ${
-            (match.pickBreakdown || []).length
-              ? `Critérios acertados: ${match.pickBreakdown.map((item) => `${escapeText(item.label)} (+${item.points})`).join(" · ")}`
-              : "Nenhum critério pontuado"
-          }`
-          : !state.data.round.eligible
-          ? "Fora da disputa por falta de pagamento confirmado"
-          : "Você não enviou palpite para este jogo"}</span>`
-      : `<span class="match-result-note">${escapeText(match.pick
-        ? "Placar e pontos serão exibidos após o resultado oficial."
-        : "Você não enviou palpite para este jogo.")}</span>`;
+      ? '<span class="match-result-note">Partida anulada. Os palpites foram preservados, mas este jogo não soma pontos.</span>'
+      : hasFinalScore
+        ? !round.eligible
+          ? '<span class="match-criteria">Fora da disputa por falta de pagamento confirmado</span>'
+          : '<span class="match-criteria">Você não enviou palpite para este jogo</span>'
+        : `<span class="match-result-note">${escapeText(match.pick
+          ? "Placar e pontos serão exibidos após o resultado oficial."
+          : "Você não enviou palpite para este jogo.")}</span>`;
     const canChooseBoost = round.status === "active"
       && !round.boostLocked
       && !match.started
@@ -1598,7 +1597,7 @@ function renderMatches() {
         ? "Prazo de pagamento encerrado · não elegível nesta rodada"
       : locked ? "Sem palpite neste jogo"
         : "Preencha os dois placares para salvar";
-    return `<article class="match-card status-${matchStatus.className}${exactPick ? " exact-hit" : ""} pick-game-card" data-match-id="${match.id}">
+    return `<article class="match-card status-${matchStatus.className}${exactPick ? " exact-hit" : ""} pick-game-card${earnedExact ? " match-points-exact" : ""}" data-match-id="${match.id}">
       ${renderPickGameCompetition(match)}
       <div class="pick-game-body">
         <div class="match-meta">
@@ -1627,10 +1626,37 @@ function renderMatches() {
         </div>
         ${showLiveScore || hasFinalScore ? `<div class="match-pick-recap"><span>Seu palpite</span><strong>${match.pick ? `${match.pick[0]} × ${match.pick[1]}` : "Não enviado"}</strong></div>` : ""}
         ${pickStatus ? `<p class="pick-save-status${match.pick && !started && !match.cancelled ? " saved" : ""}" data-pick-status aria-live="polite">${pickStatus}</p>` : ""}
+        ${earnedPoints}
         ${renderMatchPickDistribution(match)}
-        <p class="match-points">${resultLine}</p>
+        ${earnedPoints ? "" : `<p class="match-points">${resultLine}</p>`}
       </div></article>`;
   }).join("")}</div>`;
+}
+
+// Graphic treatments do not recalculate scores, bonuses or eligibility.
+const finalPointIcons = {
+  trophy: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M8 21h8m-4-4v4m-5-17h10v5a5 5 0 0 1-10 0V4Z"/><path d="M7 6H4v2a4 4 0 0 0 4 4m9-6h3v2a4 4 0 0 1-4 4"/></svg>',
+  target: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/><path d="M12 1v4m0 14v4M1 12h4m14 0h4"/></svg>',
+  check: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="m8 12 2.5 2.5L16 9"/></svg>',
+  people: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="9" cy="8" r="3"/><path d="M3 20v-2a6 6 0 0 1 12 0v2H3Zm13-15a3 3 0 0 1 0 6m2 3a5 5 0 0 1 3 4v2h-3"/></svg>'
+};
+function renderFinalPickPoints(points, breakdown, exact, boosted) {
+  // The total and each criterion are already calculated (including 2×) by the API.
+  const total = Number(points);
+  const hasPoints = Number.isFinite(total) && total > 0;
+  const isExact = Boolean(hasPoints && exact);
+  const criteria = Array.isArray(breakdown) ? breakdown : [];
+  const single = criteria.length === 1 && !isExact && !boosted;
+  return `<section class="match-earned-points${isExact ? " is-exact" : hasPoints ? " is-partial" : " is-zero"}${single ? " is-single" : ""}" aria-label="Pontuação neste jogo">
+    <div class="match-earned-heading">
+      <div class="match-earned-total">${finalPointIcons[isExact ? "trophy" : "target"]}<strong>${hasPoints ? "+" : ""}${escapeText(Number.isFinite(total) ? total : 0)} <span>pts</span></strong></div>
+      ${boosted ? '<span class="match-earned-boost" aria-label="Bônus 2 vezes">★ 2×</span>' : ""}
+      ${isExact ? `<span class="match-earned-exact">${finalPointIcons.check} Placar exato</span>` : ""}
+    </div>
+    ${criteria.length ? `<ul class="match-earned-criteria" aria-label="Critérios acertados">${criteria.map(item =>
+      `<li>${finalPointIcons.check}<span>${escapeText(item.label)} <b>+${escapeText(item.points)}</b></span></li>`
+    ).join("")}</ul>` : '<p class="match-earned-empty">Nenhum critério pontuado</p>'}
+  </section>`;
 }
 
 function renderMatchPickDistribution(match) {
@@ -1647,14 +1673,14 @@ function renderMatchPickDistribution(match) {
     .sort((a, b) => b.count - a.count || a.score.localeCompare(b.score, undefined, { numeric: true }));
 
   return `<section class="match-pick-distribution" aria-label="Distribuição dos palpites revelados">
-    <div class="match-pick-distribution-heading"><strong>Palpites da galera</strong>
-      <span>${picks.length} palpite(s) revelado(s)</span></div>
+    <div class="match-pick-distribution-heading"><strong>${finalPointIcons.people} Palpites da galera</strong>
+      <span>${picks.length} ${picks.length === 1 ? "palpite revelado" : "palpites revelados"}</span></div>
     ${distribution.length ? `<div class="match-pick-share-list">${distribution.map(({ score, count }) => {
       const percent = Math.round(count / picks.length * 100);
       return `<div class="match-pick-share">
         <strong>${score.replace("-", " × ")}</strong>
-        <span class="match-pick-share-track" role="progressbar" aria-label="${score.replace("-", " a ")}: ${percent}%" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${percent}"><i style="width:${percent}%"></i></span>
-        <b>${percent}%</b><small>${count}</small>
+        <progress class="match-pick-share-track" aria-label="${score.replace("-", " a ")}: ${percent}%" max="100" value="${percent}"></progress>
+        <b>${percent}%</b><small aria-label="${count} ${count === 1 ? "palpite" : "palpites"}">${count}</small>
       </div>`;
     }).join("")}</div>` : `<p class="match-pick-distribution-empty">Ainda não há palpites elegíveis registrados neste jogo.</p>`}
   </section>`;
@@ -1802,6 +1828,11 @@ function renderFinishedRoundAnnouncement() {
       const userPick = match.userPick
         ? `${match.userPick[0]} × ${match.userPick[1]}`
         : "Sem palpite";
+      const reportScoreAvailable = !match.cancelled && match.homeResult != null && match.awayResult != null;
+      const reportPoints = reportScoreAvailable && match.userPick && state.data.round?.eligible !== false
+        ? renderFinalPickPoints(match.userPoints ?? 0, match.userBreakdown, match.userExact, match.userBoosted)
+        : "";
+      const reportExact = Boolean(reportPoints && match.userExact && Number(match.userPoints) > 0);
       const championPicks = match.winnerPicks
         .filter((winner) => !finishedRound.isWinner || winner.userId !== state.user.id)
         .map((winner) => {
@@ -1810,7 +1841,7 @@ function renderFinishedRoundAnnouncement() {
             <span>${escapeText(winner.name)}</span><strong>${pick}</strong>
             <small>${match.cancelled ? "Jogo anulado · 0 pontos" : `${winner.points} pt${winner.boosted ? " · bônus 2×" : ""}${winner.exact ? " · Placar exato" : ""}`}</small>${renderPointBreakdown(winner.breakdown)}</div>`;
         }).join("");
-      return `<article class="round-result-match${exactClass}${match.cancelled ? " match-cancelled status-cancelled" : " status-finished"} pick-game-card">
+      return `<article class="round-result-match${exactClass}${match.cancelled ? " match-cancelled status-cancelled" : " status-finished"} pick-game-card${reportExact ? " match-points-exact" : ""}">
         ${renderPickGameCompetition(match)}
         <div class="pick-game-body">
           <div class="match-meta">
@@ -1822,12 +1853,13 @@ function renderFinishedRoundAnnouncement() {
             <div class="match-final-score pick-game-score"><strong>${match.cancelled || match.homeResult == null || match.awayResult == null ? "– × –" : `${match.homeResult} <i>×</i> ${match.awayResult}`}</strong></div>
             <div class="team"><span class="team-crest-slot">${teamCrest(match.away)}</span><span class="team-name">${escapeText(match.away)}</span></div>
           </div>
-          <div class="round-result-picks">
-            <div class="round-result-pick${match.userExact ? " exact-pick" : ""}">
-              <span>Seu palpite</span><strong>${userPick}</strong>
-              <small>${match.cancelled ? "Jogo anulado · 0 pontos" : `${match.userPoints} pt${match.userBoosted ? " · bônus 2×" : ""}${match.userExact ? " · Placar exato" : ""}`}</small>${renderPointBreakdown(match.userBreakdown)}</div>
-            ${championPicks}
-          </div>
+          <div class="match-pick-recap"><span>Seu palpite</span><strong>${userPick}</strong></div>
+          ${reportPoints || `<p class="match-points"><span class="match-result-note">${match.cancelled
+            ? "Jogo anulado · 0 pontos"
+            : !match.userPick ? "Sem palpite · 0 pontos"
+            : state.data.round?.eligible === false ? `Fora da disputa por falta de pagamento confirmado · ${match.userPoints ?? 0} pt`
+            : `${match.userPoints} pt${match.userBoosted ? " · bônus 2×" : ""}${match.userExact ? " · Placar exato" : ""}`}</span>${renderPointBreakdown(match.userBreakdown)}</p>`}
+          ${championPicks ? `<div class="round-result-picks">${championPicks}</div>` : ""}
         </div></article>`;
     }).join("")}</div>
   </section>`;
