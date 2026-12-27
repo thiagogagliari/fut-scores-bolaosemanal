@@ -426,16 +426,16 @@ function crestPalette(team) {
   return [`hsl(${hue} 62% 34%)`, `hsl(${hue} 80% 92%)`, initials];
 }
 
-function teamCrest(team, className = "team-badge") {
+function teamCrest(team, className = "team-badge", withFallback = false) {
   const [primary, secondary, abbreviation] = crestPalette(team);
   const crestUrl = state.teams.find((item) => item.name === team)?.crestUrl;
   const safeUrl = typeof crestUrl === "string" && /^https?:\/\//i.test(crestUrl) ? crestUrl : "";
   return `<span class="team-crest-wrap ${className}${safeUrl ? " has-logo" : ""}" role="img" aria-label="Escudo do ${escapeText(team)}">
-    ${safeUrl ? `<img class="team-logo" data-team-logo src="${escapeText(safeUrl)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : `<svg class="team-crest" viewBox="0 0 40 46" aria-hidden="true">
+    ${safeUrl ? `<img class="team-logo" data-team-logo src="${escapeText(safeUrl)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ""}${!safeUrl || withFallback ? `<svg class="team-crest" viewBox="0 0 40 46" aria-hidden="true">
       <path d="M20 2 37 8v13c0 10.7-6.6 18.3-17 23C9.6 39.3 3 31.7 3 21V8L20 2Z" fill="${primary}" stroke="${secondary}" stroke-width="2.5"/>
       <path d="M7 11 20 6l13 5v9c0 8.4-4.9 14.9-13 19.2C11.9 34.9 7 28.4 7 20v-9Z" fill="none" stroke="${secondary}" stroke-opacity=".55" stroke-width="1"/>
       <text x="20" y="26" text-anchor="middle" fill="${secondary}" font-family="Arial,sans-serif" font-size="${abbreviation.length > 3 ? 9 : 11}" font-weight="800">${escapeText(abbreviation)}</text>
-    </svg>`}</span>`;
+    </svg>` : ""}</span>`;
 }
 
 function toast(message, isError = false, action = null) {
@@ -1957,67 +1957,86 @@ function renderCompare() {
   </dialog>`;
 }
 
-function getPlayerProfileStats(userId) {
-  const currentRound = {
-    ...state.data.round,
-    standings: state.data.standings,
-  };
-  const rounds = [
-    currentRound,
-    ...(state.profileHistory || state.data.history || []).filter((round) => round.id !== currentRound.id),
-  ];
-  const performances = rounds.flatMap((round) => {
-    const standing = round.standings.find((member) => member.id === userId);
-    if (!standing) return [];
-    let completedPicks = 0;
-    let outcomeHits = 0;
-    let exactHits = 0;
-    for (const match of round.matches) {
-      if (match.cancelled || match.homeResult == null || match.awayResult == null) continue;
-      if (round.id === currentRound.id && !match.started) continue;
-      const otherPick = (match.otherPicks || []).find((item) => item.userId === userId);
-      const prediction = userId === state.user.id ? match.pick : otherPick?.pick;
-      if (!prediction) continue;
-      completedPicks += 1;
-      const exact = prediction[0] === match.homeResult && prediction[1] === match.awayResult;
-      if (exact) exactHits += 1;
-      if (Math.sign(prediction[0] - prediction[1]) === Math.sign(match.homeResult - match.awayResult)) {
-        outcomeHits += 1;
-      }
-    }
-    return [{
-      id: round.id,
-      name: round.name,
-      dateRange: round.dateRange,
-      rank: standing.rank,
-      points: standing.points,
-      exact: standing.exact,
-      payoutCents: (round.payouts || []).find((payout) => payout.userId === userId)?.amountCents || 0,
-      completedPicks,
-      outcomeHits,
-      exactHits,
-      outcomePercent: completedPicks ? Math.round(outcomeHits / completedPicks * 100) : 0,
-    }];
-  });
-  const participant = rounds
-    .map((round) => round.standings.find((member) => member.id === userId))
-    .find(Boolean);
-  const completedPicks = performances.reduce((sum, round) => sum + round.completedPicks, 0);
-  const outcomeHits = performances.reduce((sum, round) => sum + round.outcomeHits, 0);
-  const exactHits = performances.reduce((sum, round) => sum + round.exactHits, 0);
-  const points = performances.reduce((sum, round) => sum + round.points, 0);
-  const paidPrizes = performances.filter((round) => round.payoutCents > 0);
+// Perfil do palpiteiro: as cores personalizam apenas a apresentação.
+const PLAYER_PROFILE_CLUB_COLORS = {
+  "Alemanha": ["#e8e8e8", "#171717"], "América/MG": ["#16834c", "#111a16"],
+  "Arsenal": ["#c82032", "#f5f4f0"], "Atalanta": ["#175aab", "#10151f"],
+  "Athletic Club": ["#cf2435", "#f5f5f5"], "Athletico/PR": ["#c82032", "#111219"],
+  "Atlético Mineiro": ["#ededee", "#111319"], "Atlético/GO": ["#c92837", "#111319"],
+  "Auxerre": ["#184da9", "#f4f4f4"], "Avaí": ["#1866ba", "#f2f5fa"],
+  "Bahia": ["#1566b2", "#d92342"], "Barcelona": ["#a82047", "#244a9a"],
+  "Botafogo": ["#eeeeef", "#111319"], "Botafogo/PB": ["#ededee", "#111319"],
+  "Botafogo/SP": ["#c62435", "#12141a"], "Brasil": ["#e4c331", "#16854c"],
+  "Brusque": ["#e0bb30", "#187447"], "Bétis": ["#16834d", "#f0f5ed"],
+  "CRB": ["#d22438", "#f5f4f3"], "Cagliari": ["#ba293c", "#163455"],
+  "Ceará": ["#e8eaf0", "#10151d"], "Chapecoense": ["#177b43", "#edf4ed"],
+  "Chelsea": ["#1857b0", "#f2f5fa"], "Chéquia": ["#c82435", "#2152a4"],
+  "Como": ["#1f6fbc", "#e8f1f9"], "Corinthians": ["#e7eaf0", "#111319"],
+  "Coritiba": ["#16804a", "#f1f3ef"], "Criciúma": ["#e1b831", "#161616"],
+  "Cruzeiro": ["#1461bf", "#f6f6f6"], "Crystal Palace": ["#1d55a6", "#c7253d"],
+  "Cuiabá": ["#d9b92d", "#167449"], "Dinamarca": ["#c92b3e", "#f3f4f5"],
+  "Escócia": ["#204879", "#f0f4f6"], "Eslovênia": ["#34964c", "#2157a8"],
+  "Espanha": ["#c72735", "#e3b82b"], "Ferroviária/SP": ["#83314d", "#e8e5e2"],
+  "Flamengo": ["#d71935", "#15151a"], "Fluminense": ["#7c193b", "#16805a"],
+  "Fortaleza": ["#174a9b", "#d91d36"], "Goiás": ["#16794b", "#eaf3ed"],
+  "Grécia": ["#2165b1", "#f2f5f5"], "Grêmio": ["#1283b3", "#151a24"],
+  "Holanda": ["#e8812b", "#151722"], "Internacional": ["#d82032", "#f5f2f0"],
+  "Juventude/RS": ["#16844a", "#f3f5f3"], "Juventus": ["#f0f1f3", "#171b22"],
+  "Liverpool": ["#cf1835", "#f3e9e4"], "Londrina": ["#80c6e6", "#f4f6f8"],
+  "Manchester City": ["#69c9ed", "#12305b"], "Manchester Utd": ["#df2635", "#e0bd4f"],
+  "Marseille": ["#53b8d8", "#f1f4f6"], "Milan": ["#d62436", "#171b22"],
+  "Mirassol": ["#e1c530", "#16864f"], "Monaco": ["#d9283b", "#f3f3f3"],
+  "Náutico/PE": ["#d32637", "#f1f1f1"], "Noruega": ["#c72b3d", "#1c437a"],
+  "Nottingham Forest": ["#d12b37", "#f2f3f2"], "Palmeiras": ["#087a45", "#e8fff2"],
+  "Paysandu/PA": ["#6ac1e3", "#f0f6f9"], "Portugal": ["#c92336", "#177e4f"],
+  "PSG": ["#17468e", "#eb3b52"], "RB Bragantino": ["#e32231", "#f0f2f5"],
+  "Real Madrid": ["#e8e8f1", "#353c83"], "Santos": ["#f4f3ed", "#20242c"],
+  "Sevilla": ["#cf2737", "#f5f4f4"], "Sport/PE": ["#d52538", "#151519"],
+  "São Paulo/SP": ["#d22135", "#151519"], "Vasco da Gama": ["#f0f0f2", "#161a23"],
+  "Vila Nova/GO": ["#ce2737", "#f5f2f1"], "Vitória/BA": ["#dc2537", "#151519"],
+  // Nomes alternativos usados por alguns cadastros.
+  "Vasco": ["#f0f0f2", "#161a23"], "São Paulo": ["#d22135", "#151519"],
+  "Sport": ["#d52538", "#151519"], "Vitória": ["#dc2537", "#151519"],
+  "Manchester United": ["#df2635", "#e0bd4f"], "Ceará Sporting Club": ["#e8eaf0", "#10151d"],
+  "Newcastle": ["#e9ebed", "#111319"], "Hull City": ["#d9a542", "#181819"],
+  "Tottenham": ["#eeeeee", "#192848"], "Bayern de Munique": ["#d2253d", "#2364a4"],
+  "Borussia Dortmund": ["#e0c32d", "#181819"], "Inter de Milão": ["#2159aa", "#15151a"],
+};
+const PLAYER_PROFILE_PALETTE_BY_NAME = new Map(Object.entries(PLAYER_PROFILE_CLUB_COLORS)
+  .map(([name, colors]) => [historySearchText(name), colors]));
+const PLAYER_PROFILE_RECENT_LIMIT = 5;
+
+function playerProfilePalette(team) {
+  // Clubes adicionados pelo administrador sem paleta conhecida mantêm seu
+  // escudo cadastrado e um fundo neutro; não atribuímos cores aleatórias.
+  return PLAYER_PROFILE_PALETTE_BY_NAME.get(historySearchText(team)) || ["#a8b4c4", "#17242d"];
+}
+
+function playerProfileRoundTimestamp(round) {
+  const times = (round.matches || []).map(match => Date.parse(match.startsAt)).filter(Number.isFinite);
+  return times.length ? Math.max(...times) : null;
+}
+
+function playerProfileRoundOrder(a, b) {
+  const yearA = Number(a.seasonYear) || (a.timestamp == null ? 0 : new Date(a.timestamp).getUTCFullYear());
+  const yearB = Number(b.seasonYear) || (b.timestamp == null ? 0 : new Date(b.timestamp).getUTCFullYear());
+  if (yearA && yearB && yearA !== yearB) return yearB - yearA;
+  if (a.timestamp != null && b.timestamp != null && a.timestamp !== b.timestamp) return b.timestamp - a.timestamp;
+  return Number(b.id) - Number(a.id);
+}
+
+function summarizePlayerProfile(participant, rounds) {
+  const completedPicks = rounds.reduce((sum, round) => sum + round.completedPicks, 0);
+  const outcomeHits = rounds.reduce((sum, round) => sum + round.outcomeHits, 0);
+  const exactHits = rounds.reduce((sum, round) => sum + round.exactHits, 0);
+  const points = rounds.reduce((sum, round) => sum + round.points, 0);
+  const paidPrizes = rounds.filter((round) => round.payoutCents > 0);
 
   return {
-    participant,
-    rounds: performances,
-    points,
-    completedPicks,
-    exactHits,
-    outcomeHits,
-    wins: performances.filter((round) => round.rank === 1).length,
-    bestRank: performances.reduce(
-      (best, round) => best === null || round.rank < best ? round.rank : best,
+    participant, rounds, points, completedPicks, exactHits, outcomeHits,
+    wins: rounds.filter((round) => round.rank === 1).length,
+    bestRank: rounds.reduce(
+      (best, round) => round.rank > 0 && (best === null || round.rank < best) ? round.rank : best,
       null,
     ),
     outcomePercent: completedPicks ? Math.round(outcomeHits / completedPicks * 100) : 0,
@@ -2028,57 +2047,210 @@ function getPlayerProfileStats(userId) {
   };
 }
 
-function renderPlayerProfile() {
-  if (state.playerProfileId === null) return "";
-  const profile = getPlayerProfileStats(state.playerProfileId);
-  if (!profile.participant) return "";
-  const recentRounds = profile.rounds.slice(0, 6);
-  const maxPoints = Math.max(1, ...recentRounds.map((round) => round.points));
+function getPlayerProfileStats(userId) {
+  const currentRound = { ...state.data.round, standings: state.data.standings };
+  const history = state.profileHistory || state.data.history || [];
+  const byId = new Map(history.filter(round => round.id != null).map(round => [round.id, round]));
+  // A cópia arquivada conserva os pagamentos efetivamente registrados.
+  // Ao abrir uma rodada encerrada, não a duplicar ou perder a premiação.
+  const currentHasArchive = currentRound.status === "finished" && byId.has(currentRound.id);
+  if (currentRound.id != null && !currentHasArchive) {
+    byId.set(currentRound.id, { ...byId.get(currentRound.id), ...currentRound });
+  }
+  const rounds = [...byId.values()];
+  const participant = (currentRound.standings || []).find(member => member.id === userId) ||
+    rounds.map(round => (round.standings || []).find(member => member.id === userId)).find(Boolean);
+  const performances = rounds.flatMap((round) => {
+    const standing = (round.standings || []).find((member) => member.id === userId);
+    if (!standing) return [];
+    let completedPicks = 0;
+    let outcomeHits = 0;
+    let exactHits = 0;
+    for (const match of round.matches || []) {
+      if (match.cancelled || match.homeResult == null || match.awayResult == null) continue;
+      if (round.id === currentRound.id && !currentHasArchive && !match.started) continue;
+      const otherPick = (match.otherPicks || []).find((item) => item.userId === userId);
+      const prediction = userId === state.user.id ? match.pick : otherPick?.pick;
+      if (!prediction) continue;
+      completedPicks += 1;
+      if (prediction[0] === match.homeResult && prediction[1] === match.awayResult) exactHits += 1;
+      if (Math.sign(prediction[0] - prediction[1]) === Math.sign(match.homeResult - match.awayResult)) outcomeHits += 1;
+    }
+    return [{
+      id: round.id,
+      name: round.name,
+      dateRange: round.dateRange,
+      competitionId: round.competitionId,
+      competitionName: round.competitionName,
+      competitionSeason: round.competitionSeason,
+      seasonYear: round.seasonYear,
+      timestamp: playerProfileRoundTimestamp(round),
+      rank: standing.rank,
+      points: standing.points,
+      exact: standing.exact,
+      payoutCents: (round.payouts || []).find((payout) => payout.userId === userId)?.amountCents || 0,
+      completedPicks, outcomeHits, exactHits,
+      outcomePercent: completedPicks ? Math.round(outcomeHits / completedPicks * 100) : 0,
+    }];
+  }).sort(playerProfileRoundOrder);
+  return summarizePlayerProfile(participant, performances);
+}
+
+function filterPlayerProfile(profile, scope) {
+  return summarizePlayerProfile(profile.participant, profile.rounds.filter(round =>
+    scope === "weekly" ? round.competitionId == null :
+    scope === "competition" ? round.competitionId != null : true
+  ));
+}
+
+function playerProfileRoundLabel(round) {
+  const year = round.seasonYear || round.competitionSeason;
+  const competition = round.competitionId != null ? round.competitionName || "Campeonato" : "";
+  return [competition, round.name, round.dateRange, year].filter(Boolean).join(" · ");
+}
+
+function playerProfileVisibleRounds(profile, selectedRoundId) {
+  return selectedRoundId === "" || selectedRoundId == null
+    ? profile.rounds.slice(0, PLAYER_PROFILE_RECENT_LIMIT)
+    : profile.rounds.filter(round => String(round.id) === String(selectedRoundId));
+}
+
+function renderPlayerProfileRing(percent, label, detail) {
+  const value = Math.max(0, Math.min(100, Number(percent) || 0));
+  return `<article class="player-profile-stat player-profile-stat-rate">
+    <span>${label}</span><div class="player-profile-rate-content"><div class="player-profile-ring" data-profile-percent="${value}" role="img" aria-label="${value}%"><strong>${value}%</strong></div><small>${escapeText(detail)}</small></div>
+  </article>`;
+}
+
+function renderPlayerProfileRoundList(profile, selectedRoundId = "") {
+  const rounds = playerProfileVisibleRounds(profile, selectedRoundId);
+  return rounds.length ? rounds.map((round) => `<article class="player-profile-round">
+    <div class="player-profile-round-heading"><span><strong>${escapeText(round.name)}</strong><small>${escapeText(round.dateRange || "")}${round.competitionName ? ` · ${escapeText(round.competitionName)}` : ""}${round.seasonYear ? ` · ${escapeText(round.seasonYear)}` : ""}</small></span>
+      <b>${round.points} pts · #${round.rank || "—"}</b></div>
+    <progress class="player-profile-round-bar" max="100" value="${round.outcomePercent}" aria-label="Acerto de resultados em ${escapeText(round.name)}">${round.outcomePercent}%</progress>
+    <small>${round.exact} placar(es) exato(s) · ${round.outcomePercent}% de acerto em resultados</small>
+  </article>`).join("") : `<p class="empty-note">Ainda não há rodadas com classificação neste filtro.</p>`;
+}
+
+function renderPlayerProfileContent(profile, selectedRoundId = "") {
   const outcomeLabel = profile.completedPicks
     ? `${profile.outcomeHits} de ${profile.completedPicks} resultados`
     : "Aguardando placares oficiais";
   const exactLabel = profile.completedPicks
     ? `${profile.exactHits} placar(es) exato(s)`
     : "Sem jogos concluídos";
+  return `
+    <div class="player-profile-stats">
+      <article class="player-profile-stat"><span>Pontos acumulados</span><strong>${profile.points}</strong></article>
+      ${renderPlayerProfileRing(profile.outcomePercent, "Acerto de resultado", outcomeLabel)}
+      ${renderPlayerProfileRing(profile.exactPercent, "Placar exato", exactLabel)}
+      <article class="player-profile-stat"><span>Média por jogo</span><strong>${profile.pointsPerPick.replace(".", ",")}</strong><small>pontos por palpite com resultado</small></article>
+    </div>
+    <section class="player-profile-insights">
+      <div><span>Melhor colocação</span><strong>${profile.bestRank ? `#${profile.bestRank}` : "—"}</strong></div>
+      <div><span>Jogos pontuados</span><strong>${profile.completedPicks}</strong></div>
+      <p>O aproveitamento considera apenas palpites elegíveis em partidas com resultado oficial. Palpites de jogos ainda não iniciados não entram nos índices.</p>
+    </section>
+    <section class="player-profile-prizes">
+      <div class="player-profile-prizes-heading"><h3>Prêmios recebidos</h3><span>Total pago <strong>${formatCurrency(profile.paidPrizeCents)}</strong></span></div>
+      ${profile.paidPrizes.length ? `<div class="player-profile-prize-list">${profile.paidPrizes.map((round) => `
+        <div class="player-profile-prize"><span><strong>${escapeText(round.competitionName || round.name)}</strong><small>${escapeText(round.dateRange || "")}${round.seasonYear ? ` · ${escapeText(round.seasonYear)}` : ""}</small></span><b>${formatCurrency(round.payoutCents)}</b></div>
+      `).join("")}</div>` : `<p class="empty-note">Nenhum prêmio pago registrado ainda.</p>`}
+    </section>
+    <section class="player-profile-rounds">
+      <div class="player-profile-section-heading"><h3>Desempenho por rodada</h3>
+        <button type="button" class="player-profile-filter-button" data-profile-filter-toggle aria-expanded="false" aria-controls="player-profile-round-filter" ${profile.rounds.length ? "" : "disabled"}>Filtrar rodada</button>
+      </div>
+      <div id="player-profile-round-filter" class="player-profile-round-filter" hidden>
+        <label for="player-profile-round-select">Escolher rodada</label>
+        <select id="player-profile-round-select" data-profile-round-select>
+          <option value="">Últimas ${PLAYER_PROFILE_RECENT_LIMIT} participações</option>
+          ${profile.rounds.map(round => `<option value="${escapeText(round.id)}"${String(round.id) === String(selectedRoundId) ? " selected" : ""}>${escapeText(playerProfileRoundLabel(round))}</option>`).join("")}
+        </select>
+      </div>
+      <small class="player-profile-round-count" data-profile-round-count aria-live="polite">${selectedRoundId ? "Rodada selecionada" : `Últimas ${Math.min(PLAYER_PROFILE_RECENT_LIMIT, profile.rounds.length)} de ${profile.rounds.length} participações`}</small>
+      <div class="player-profile-round-list" data-profile-round-list>${renderPlayerProfileRoundList(profile, selectedRoundId)}</div>
+    </section>`;
+}
 
+function renderPlayerProfile() {
+  if (state.playerProfileId === null) return "";
+  const profile = getPlayerProfileStats(state.playerProfileId);
+  if (!profile.participant) return "";
+  const scope = state.playerProfileScope || "all";
+  const scoped = filterPlayerProfile(profile, scope);
+  const selected = scoped.rounds.some(round => String(round.id) === state.playerProfileRoundFilter) ? state.playerProfileRoundFilter : "";
   return `<dialog class="player-profile-dialog" aria-labelledby="player-profile-title">
+    <div class="player-profile-close-row"><button class="compare-dialog-close" type="button" data-close-player-profile aria-label="Fechar perfil">×</button></div>
     <header class="player-profile-header">
-      <button class="compare-dialog-close" type="button" data-close-player-profile aria-label="Fechar perfil">×</button>
-      ${teamCrest(profile.participant.team, "player-profile-crest")}
-      <p class="eyebrow">Perfil do palpiteiro</p>
-      <h2 id="player-profile-title">${escapeText(profile.participant.name)}</h2>
-      <span>${escapeText(profile.participant.team)}</span>
-      <small>${profile.rounds.length} participação(ões) · ${profile.wins} liderança(s) de rodada</small>
+      <div class="player-profile-watermark" aria-hidden="true">${teamCrest(profile.participant.team, "player-profile-watermark-crest", true)}</div>
+      <div class="player-profile-identity">
+        ${teamCrest(profile.participant.team, "player-profile-crest", true)}
+        <p class="eyebrow">Perfil do palpiteiro</p>
+        <h2 id="player-profile-title">${escapeText(profile.participant.name)}</h2>
+        <span>${escapeText(profile.participant.team)}</span>
+        <small>${profile.rounds.length} participação(ões) · ${profile.wins} liderança(s) de rodada</small>
+      </div>
     </header>
     <div class="player-profile-body">
-      <div class="player-profile-stats">
-        <article><span>Pontos acumulados</span><strong>${profile.points}</strong></article>
-        <article><span>Acerto de resultado</span><strong>${profile.outcomePercent}%</strong><small>${outcomeLabel}</small></article>
-        <article><span>Placar exato</span><strong>${profile.exactPercent}%</strong><small>${exactLabel}</small></article>
-        <article><span>Média por jogo</span><strong>${profile.pointsPerPick}</strong><small>pontos por palpite com resultado</small></article>
+      <div class="player-profile-scopes" role="group" aria-label="Tipo de bolão">
+        ${[["all","Geral"],["weekly","Semanal"],["competition","Temporada"]].map(([key,label]) => `<button type="button" data-profile-scope="${key}" aria-pressed="${scope === key}" class="${scope === key ? "active" : ""}">${label}</button>`).join("")}
       </div>
-      <section class="player-profile-insights">
-        <div><span>Melhor colocação</span><strong>${profile.bestRank ? `#${profile.bestRank}` : "—"}</strong></div>
-        <div><span>Jogos pontuados</span><strong>${profile.completedPicks}</strong></div>
-        <p>O aproveitamento considera apenas palpites elegíveis em partidas com resultado oficial. Palpites de jogos ainda não iniciados não entram nos índices.</p>
-      </section>
-      <section class="player-profile-prizes">
-        <div class="player-profile-prizes-heading"><h3>Prêmios recebidos</h3><span>Total pago <strong>${formatCurrency(profile.paidPrizeCents)}</strong></span></div>
-        ${profile.paidPrizes.length ? `<div class="player-profile-prize-list">${profile.paidPrizes.map((round) => `
-          <div class="player-profile-prize"><span><strong>${escapeText(round.name)}</strong><small>${escapeText(round.dateRange)}</small></span><b>${formatCurrency(round.payoutCents)}</b></div>
-        `).join("")}</div>` : `<p class="empty-note">Nenhum prêmio pago registrado ainda.</p>`}
-      </section>
-      <section class="player-profile-rounds">
-        <div class="player-profile-section-heading"><h3>Desempenho por rodada</h3><span>Mais recentes</span></div>
-        ${recentRounds.length ? recentRounds.map((round) => `<article class="player-profile-round">
-          <div class="player-profile-round-heading"><span><strong>${escapeText(round.name)}</strong><small>${escapeText(round.dateRange)}</small></span>
-            <b>${round.points} pts · #${round.rank || "—"}</b></div>
-          <div class="player-profile-round-bar" aria-hidden="true"><i style="width:${Math.max(4, Math.round(round.points / maxPoints * 100))}%"></i></div>
-          <small>${round.exact} placar(es) exato(s) · ${round.outcomePercent}% de acerto em resultados</small>
-        </article>`).join("") : `<p class="empty-note">Ainda não há rodadas com classificação para este palpiteiro.</p>`}
-      </section>
+      <div class="player-profile-content" data-profile-content>${renderPlayerProfileContent(scoped, selected)}</div>
     </div>
   </dialog>`;
+}
+
+function stylePlayerProfileRings(dialog) {
+  dialog.querySelectorAll("[data-profile-percent]").forEach(ring => {
+    // CSSOM: não há atributo style interpolado, nem alteração da CSP.
+    const value = Math.max(0, Math.min(100, Number(ring.dataset.profilePercent) || 0));
+    ring.style.setProperty("--profile-percent", `${value}%`);
+  });
+}
+
+function bindPlayerProfileControls(dialog) {
+  const profile = getPlayerProfileStats(state.playerProfileId);
+  if (!profile.participant) return;
+  const [primary, secondary] = playerProfilePalette(profile.participant.team);
+  dialog.style.setProperty("--profile-club-primary", primary);
+  dialog.style.setProperty("--profile-club-secondary", secondary);
+  stylePlayerProfileRings(dialog);
+  dialog.addEventListener("click", event => {
+    const scopeButton = event.target.closest("[data-profile-scope]");
+    if (scopeButton) {
+      state.playerProfileScope = scopeButton.dataset.profileScope;
+      state.playerProfileRoundFilter = "";
+      dialog.querySelectorAll("[data-profile-scope]").forEach(button => {
+        const active = button === scopeButton;
+        button.classList.toggle("active", active);
+        button.setAttribute("aria-pressed", String(active));
+      });
+      dialog.querySelector("[data-profile-content]").innerHTML = renderPlayerProfileContent(filterPlayerProfile(profile, state.playerProfileScope));
+      stylePlayerProfileRings(dialog);
+      return;
+    }
+    const filterButton = event.target.closest("[data-profile-filter-toggle]");
+    if (filterButton && !filterButton.disabled) {
+      const filter = dialog.querySelector("#player-profile-round-filter");
+      filter.hidden = !filter.hidden;
+      filterButton.setAttribute("aria-expanded", String(!filter.hidden));
+      if (!filter.hidden) filter.querySelector("select").focus();
+    }
+  });
+  dialog.addEventListener("change", event => {
+    if (!event.target.matches("[data-profile-round-select]")) return;
+    const scoped = filterPlayerProfile(profile, state.playerProfileScope || "all");
+    state.playerProfileRoundFilter = scoped.rounds.some(round => String(round.id) === event.target.value) ? event.target.value : "";
+    dialog.querySelector("[data-profile-round-list]").innerHTML = renderPlayerProfileRoundList(scoped, state.playerProfileRoundFilter);
+    dialog.querySelector("[data-profile-round-count]").textContent = state.playerProfileRoundFilter
+      ? "Rodada selecionada"
+      : `Últimas ${Math.min(PLAYER_PROFILE_RECENT_LIMIT, scoped.rounds.length)} de ${scoped.rounds.length} participações`;
+    dialog.querySelector("#player-profile-round-filter").hidden = true;
+    const filterButton = dialog.querySelector("[data-profile-filter-toggle]");
+    filterButton.setAttribute("aria-expanded", "false");
+    filterButton.focus();
+  });
 }
 
 // A classificação tem seu próprio contexto: semanal (uma rodada por bolão)
@@ -4576,7 +4748,13 @@ function renderApp() {
         state.profileHistory = data.history;
       } catch (error) { toast(error.message, true); return; }
     }
+    if (!getPlayerProfileStats(playerId).participant) {
+      toast("Ainda não há informações de rodadas disponíveis para este palpiteiro.");
+      return;
+    }
     state.playerProfileId = playerId;
+    state.playerProfileScope = "all";
+    state.playerProfileRoundFilter = "";
     state.compareOpen = false;
     renderApp();
   }));
@@ -4590,6 +4768,7 @@ function renderApp() {
         playerProfileDialog.close();
       }
     });
+    bindPlayerProfileControls(playerProfileDialog);
     playerProfileDialog.showModal();
   }
   const compareDialog = app.querySelector(".compare-dialog");
@@ -4913,7 +5092,7 @@ async function syncUserState(force = false) {
     state.syncErrorShown = false;
     const stillEditing = securityFormEditing() || state.withdrawalSubmitting || (["account", "wallet"].includes(state.tab) &&
       app.contains(document.activeElement) && document.activeElement?.matches("input, select, textarea"));
-    if (state.pendingRender && state.tab !== "support" && !state.loggedDetail && !stillEditing && !hasUnsubmittedPicks()) {
+    if (state.pendingRender && state.tab !== "support" && !state.loggedDetail && state.playerProfileId == null && !stillEditing && !hasUnsubmittedPicks()) {
       state.pendingRender = false;
       renderApp();
     }

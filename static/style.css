@@ -3902,3 +3902,346 @@ a { color: inherit; text-decoration: none; }
   .pick-game-card .match-earned-points.is-single .match-earned-criteria { padding-left: 6px; }
   .pick-game-card .match-earned-criteria { grid-template-columns: repeat(auto-fit, minmax(min(100%, 98px), 1fr)); }
 }
+
+/* FUTSCORES · perfil público do palpiteiro. Escopo exclusivo da janela. */
+.player-profile-dialog {
+  --profile-club-primary: #a8b4c4;
+  --profile-club-secondary: #17242d;
+  --profile-mint: #83efae;
+  --profile-border: #2d3d4b;
+  width: min(950px, calc(100% - 32px));
+  max-width: 950px;
+  max-height: 92vh;
+  max-height: min(92dvh, 1080px);
+  border: 1px solid #334653;
+  border-radius: 20px;
+  background: #0b141e;
+  color: var(--text);
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #445565 #0b141e;
+}
+.player-profile-dialog[open] { display: block; }
+.player-profile-dialog .player-profile-close-row {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  height: 0;
+  pointer-events: none;
+}
+.player-profile-dialog .player-profile-close-row .compare-dialog-close {
+  pointer-events: auto;
+  top: 12px; right: 14px;
+  width: 38px; height: 38px;
+  border-color: #b6c5d277;
+  background: #0a141fdb;
+  color: #fff;
+}
+.player-profile-dialog .player-profile-close-row .compare-dialog-close:hover { background: #263846; }
+.player-profile-dialog .player-profile-header {
+  position: relative;
+  isolation: isolate;
+  display: block;
+  overflow: hidden;
+  padding: 31px 54px 27px;
+  text-align: center;
+  border-bottom: 1px solid #344654;
+  background: linear-gradient(135deg, #202a33, #0a141c);
+  background:
+    radial-gradient(ellipse at 40% -30%, color-mix(in srgb, var(--profile-club-primary) 64%, #0b111a) 0%, transparent 74%),
+    radial-gradient(ellipse at 90% 25%, color-mix(in srgb, var(--profile-club-secondary) 48%, #101923), transparent 74%),
+    linear-gradient(165deg, #18252e, #0a121b 85%);
+}
+.player-profile-dialog .player-profile-header::before {
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  content: "";
+  pointer-events: none;
+  background: repeating-linear-gradient(125deg, transparent 0 58px, #ffffff09 58px 60px, #ffffff04 60px 83px, transparent 83px 122px);
+}
+.player-profile-dialog .player-profile-watermark {
+  position: absolute;
+  z-index: -1;
+  width: 335px; height: 375px;
+  top: -80px; right: -12px;
+  opacity: .30;
+  pointer-events: none;
+  transform: rotate(-12deg);
+  mask-image: linear-gradient(#000 20%, #000 42%, transparent 90%);
+}
+.player-profile-dialog .player-profile-watermark-crest {
+  width: 100%; height: 100%;
+  filter: drop-shadow(0 8px 12px #0009);
+}
+.player-profile-dialog :is(.player-profile-watermark-crest, .player-profile-crest) .team-logo {
+  inset: 0; width: 100%; height: 100%; object-fit: contain;
+}
+.player-profile-dialog .player-profile-header::after {
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  content: "";
+  pointer-events: none;
+  background: linear-gradient(0deg, #0b141e 0%, #0b141e70 35%, transparent 82%);
+}
+.player-profile-dialog .player-profile-identity {
+  display: grid;
+  justify-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.player-profile-dialog .player-profile-crest {
+  width: 76px; height: 82px;
+  margin: 0 0 3px;
+  filter: drop-shadow(0 4px 9px #000b);
+}
+.player-profile-dialog .player-profile-identity .eyebrow {
+  margin: 0;
+  font-size: 11px;
+  color: var(--profile-mint);
+  letter-spacing: 1.25px;
+}
+.player-profile-dialog .player-profile-identity h2 {
+  margin: 0;
+  max-width: 100%;
+  font-size: clamp(23px, 3.2vw, 35px);
+  line-height: 1.12;
+  text-transform: uppercase;
+  overflow-wrap: anywhere;
+  text-shadow: 0 2px 14px #000b;
+}
+.player-profile-dialog .player-profile-identity > span:not(.team-crest-wrap),
+.player-profile-dialog .player-profile-identity > small {
+  color: #dce3e9;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+.player-profile-dialog .player-profile-identity > span:not(.team-crest-wrap) { font-size: 14px; }
+.player-profile-dialog .player-profile-body {
+  display: grid;
+  gap: 14px;
+  padding: 16px;
+  max-height: none;
+  overflow: visible;
+}
+.player-profile-dialog .player-profile-content { display: grid; gap: 14px; min-width: 0; }
+.player-profile-dialog .player-profile-scopes {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 7px;
+}
+.player-profile-dialog .player-profile-scopes button {
+  min-width: 0;
+  min-height: 42px;
+  padding: 6px 10px;
+  border: 1px solid #344553;
+  border-radius: 99px;
+  background: #14212c;
+  color: #c5d2e0;
+  font-size: 13px;
+  font-weight: 800;
+}
+.player-profile-dialog .player-profile-scopes button.active {
+  border-color: #8bf3b2;
+  background: linear-gradient(105deg, #5ee69a, #91f4b8);
+  color: #082015;
+}
+.player-profile-dialog .player-profile-scopes button:not(.active):hover { border-color: #78d9a2; color: #e6fff0; }
+.player-profile-dialog .player-profile-stats {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+.player-profile-dialog .player-profile-stat {
+  min-height: 112px;
+  align-content: start;
+  gap: 8px;
+  padding: 14px;
+  border: 1px solid var(--profile-border);
+  border-radius: 13px;
+  background: linear-gradient(145deg, #15222e, #0f1a25);
+}
+.player-profile-dialog .player-profile-stat > span { color: #c3cfdf; font-size: 12px; line-height: 1.3; }
+.player-profile-dialog .player-profile-stat > strong {
+  font-size: clamp(26px, 3.1vw, 37px);
+  line-height: 1.05;
+  font-variant-numeric: tabular-nums;
+  color: var(--profile-mint);
+  overflow-wrap: anywhere;
+}
+.player-profile-dialog .player-profile-stat small { color: #b7c5d4; font-size: 11px; line-height: 1.4; overflow-wrap: anywhere; }
+.player-profile-dialog .player-profile-rate-content {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+.player-profile-dialog .player-profile-ring {
+  --profile-percent: 0%;
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  width: 62px; height: 62px;
+  flex: 0 0 auto;
+  place-items: center;
+  border-radius: 50%;
+  background: conic-gradient(var(--profile-mint) var(--profile-percent), #354550 var(--profile-percent));
+  color: var(--profile-mint);
+}
+.player-profile-dialog .player-profile-ring::before {
+  position: absolute;
+  inset: 6px;
+  border-radius: 50%;
+  background: #14212b;
+  content: "";
+  z-index: -1;
+}
+.player-profile-dialog .player-profile-ring strong { font-size: 16px; font-variant-numeric: tabular-nums; line-height: 1; }
+.player-profile-dialog .player-profile-insights,
+.player-profile-dialog .player-profile-rounds {
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid var(--profile-border);
+  border-radius: 13px;
+  background: #111d28;
+}
+.player-profile-dialog .player-profile-insights > div { min-width: 0; }
+.player-profile-dialog .player-profile-insights > div + div { border-left: 1px solid #354552; padding-left: 12px; }
+.player-profile-dialog .player-profile-insights > div span { font-size: 12px; color: #d4dfe9; }
+.player-profile-dialog .player-profile-insights > div strong { font-size: 19px; color: #f5d77c; flex: 0 0 auto; }
+.player-profile-dialog .player-profile-insights > p { font-size: 10px; color: #a6b7c6; }
+.player-profile-dialog .player-profile-prizes {
+  padding: 15px;
+  border: 1px solid #63532e;
+  border-radius: 13px;
+  background: linear-gradient(130deg, #241f12, #161a20);
+}
+.player-profile-dialog .player-profile-prizes-heading {
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px 14px;
+}
+.player-profile-dialog .player-profile-prizes-heading h3 { font-size: 16px; color: #f5d77c; }
+.player-profile-dialog .player-profile-prizes-heading > span { font-size: 12px; color: #c6ccd3; }
+.player-profile-dialog .player-profile-prizes-heading strong { font-size: 17px; color: #ffe18a; }
+.player-profile-dialog .player-profile-prizes .empty-note { padding: 12px 4px 7px; font-size: 12px; margin: 0; }
+.player-profile-dialog .player-profile-prize > span strong { white-space: normal; overflow-wrap: anywhere; font-size: 12px; }
+.player-profile-dialog .player-profile-prize small { font-size: 11px; }
+.player-profile-dialog .player-profile-prize > b { font-size: 13px; white-space: nowrap; }
+.player-profile-dialog .player-profile-section-heading {
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.player-profile-dialog .player-profile-section-heading h3 { font-size: 16px; line-height: 1.3; }
+.player-profile-dialog .player-profile-filter-button {
+  min-height: 36px;
+  padding: 5px 12px;
+  border: 1px solid #3a596b;
+  border-radius: 9px;
+  background: #182b37;
+  color: #d9e8ef;
+  font-size: 12px;
+  font-weight: 800;
+}
+.player-profile-dialog .player-profile-filter-button::after { content: " ▾"; }
+.player-profile-dialog .player-profile-filter-button[aria-expanded="true"]::after { content: " ▴"; }
+.player-profile-dialog .player-profile-filter-button:disabled { opacity: .5; cursor: default; }
+.player-profile-dialog .player-profile-filter-button:not(:disabled):hover { border-color: var(--profile-mint); }
+.player-profile-dialog .player-profile-round-filter {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  padding: 10px;
+  border: 1px solid #2d4655;
+  border-radius: 9px;
+  background: #0b1620;
+}
+.player-profile-dialog .player-profile-round-filter[hidden] { display: none; }
+.player-profile-dialog .player-profile-round-filter label { font-size: 11px; color: #c4d1dc; }
+.player-profile-dialog .player-profile-round-filter select {
+  width: 100%;
+  min-width: 0;
+  min-height: 42px;
+  padding: 8px 10px;
+  border: 1px solid #405265;
+  border-radius: 8px;
+  background: #0c1924;
+  color: var(--text);
+  font-size: 13px;
+}
+.player-profile-dialog .player-profile-round-count { font-size: 11px; color: #a7bbc9; }
+.player-profile-dialog .player-profile-round-list { display: grid; min-width: 0; }
+.player-profile-dialog .player-profile-round-list .empty-note { margin: 0; padding: 23px 10px; }
+.player-profile-dialog .player-profile-round {
+  gap: 8px;
+  padding: 12px 0;
+  border-top: 1px solid #314351;
+}
+.player-profile-dialog .player-profile-round:last-child { padding-bottom: 2px; }
+.player-profile-dialog .player-profile-round-heading {
+  align-items: flex-start;
+  gap: 8px;
+}
+.player-profile-dialog .player-profile-round-heading > span { min-width: 0; flex: 1 1 0; }
+.player-profile-dialog .player-profile-round-heading strong {
+  color: #eef4f9;
+  font-size: 13px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.player-profile-dialog .player-profile-round-heading small,
+.player-profile-dialog .player-profile-round > small { color: #b0c0cf; font-size: 11px; line-height: 1.4; overflow-wrap: anywhere; }
+.player-profile-dialog .player-profile-round-heading > b { font-size: 13px; white-space: nowrap; color: var(--profile-mint); }
+.player-profile-dialog progress.player-profile-round-bar {
+  appearance: none;
+  display: block;
+  height: 8px;
+  width: 100%;
+  border: 0;
+  border-radius: 99px;
+  background: #32434f;
+  color: var(--profile-mint);
+  overflow: hidden;
+}
+.player-profile-dialog progress.player-profile-round-bar::-webkit-progress-bar { background: #32434f; border-radius: inherit; }
+.player-profile-dialog progress.player-profile-round-bar::-webkit-progress-value { background: linear-gradient(90deg, #22b675, #83efae); border-radius: inherit; }
+.player-profile-dialog progress.player-profile-round-bar::-moz-progress-bar { background: linear-gradient(90deg, #22b675, #83efae); border-radius: inherit; }
+@media (max-width: 800px) {
+  .player-profile-dialog[open] { display: block; max-height: 94vh; max-height: 94dvh; }
+  .player-profile-dialog { width: calc(100% - 16px); border-radius: 16px; }
+  .player-profile-dialog .player-profile-header { padding: 25px 34px 22px; }
+  .player-profile-dialog .player-profile-watermark {
+    width: 255px; height: 286px;
+    top: -71px; right: calc(50% - 128px);
+    transform: rotate(-6deg);
+    opacity: .36;
+  }
+  .player-profile-dialog .player-profile-crest { width: 64px; height: 70px; }
+  .player-profile-dialog .player-profile-identity h2 { font-size: clamp(22px, 5.6vw, 29px); }
+  .player-profile-dialog .player-profile-body { padding: 12px; gap: 11px; }
+  .player-profile-dialog .player-profile-content { gap: 11px; }
+  .player-profile-dialog .player-profile-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .player-profile-dialog .player-profile-stat { padding: 11px; min-height: 107px; }
+  .player-profile-dialog .player-profile-stat > strong { font-size: 31px; }
+  .player-profile-dialog .player-profile-ring { width: 56px; height: 56px; }
+  .player-profile-dialog .player-profile-insights, .player-profile-dialog .player-profile-rounds, .player-profile-dialog .player-profile-prizes { padding: 12px; }
+}
+@media (max-width: 390px) {
+  .player-profile-dialog .player-profile-body { padding: 9px; }
+  .player-profile-dialog .player-profile-stat { padding: 9px; }
+  .player-profile-dialog .player-profile-stat > span { font-size: 11px; }
+  .player-profile-dialog .player-profile-stat small { font-size: 10px; }
+  .player-profile-dialog .player-profile-ring { width: 48px; height: 48px; }
+  .player-profile-dialog .player-profile-ring::before { inset: 5px; }
+  .player-profile-dialog .player-profile-ring strong { font-size: 13px; }
+  .player-profile-dialog .player-profile-rate-content { gap: 6px; }
+  .player-profile-dialog .player-profile-insights > div span { font-size: 11px; }
+  .player-profile-dialog .player-profile-insights > div strong { font-size: 16px; }
+  .player-profile-dialog .player-profile-insights > div + div { padding-left: 7px; }
+  .player-profile-dialog .player-profile-section-heading h3 { font-size: 14px; }
+  .player-profile-dialog .player-profile-filter-button { font-size: 11px; padding-inline: 9px; }
+}
