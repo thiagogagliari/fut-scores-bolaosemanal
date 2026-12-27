@@ -497,6 +497,98 @@ function renderInstitutionalFooter() {
   </footer>`;
 }
 
+// The global podium is deliberately independent from the catalog season/filter.
+let publicPodiumData = undefined;
+let publicPodiumFetchedAt = 0;
+let publicPodiumPending = null;
+let publicPodiumFailed = false;
+
+const publicPodiumTrophy = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 21h8m-4-4v4M7 4h10v6a5 5 0 0 1-10 0V4ZM7 6H3v2a5 5 0 0 0 5 5m9-7h4v2a5 5 0 0 1-5 5"/></svg>';
+
+function renderPublicPodium(podium = publicPodiumData) {
+  const valid = Boolean(podium && ["weekly", "competition"].includes(podium.kind) &&
+    Number.isSafeInteger(Number(podium.id)) && Number(podium.id) > 0);
+  const entries = valid && Array.isArray(podium.standings) ? podium.standings.filter(entry =>
+    [1, 2, 3].includes(Number(entry.rank))) : [];
+  const groups = [1, 2, 3].map(rank => ({rank, members: entries.filter(entry => Number(entry.rank) === rank)}))
+    .filter(group => group.members.length > 0);
+  const subtitle = valid ? [podium.kind === "competition" ? "Bolão de temporada" : "Bolão semanal",
+    podium.name, podium.period, "Encerrado"].filter(Boolean).map(escapeText).join(" · ") : "";
+  const positions = ["", "gold", "silver", "bronze"];
+  const labels = ["", "Campeão", "Vice-campeão", "Terceiro lugar"];
+  const tiers = groups.map(({rank, members}) => '<article class="public-podium-tier public-podium-' + positions[rank] + '">' +
+    '<div class="public-podium-tier-label"><span class="public-podium-medal" aria-label="' + rank + 'º lugar">' + rank + 'º</span>' +
+    '<span>' + (members.length > 1 ? rank + 'º lugar compartilhado' : labels[rank]) + '</span>' +
+    (rank === 1 ? '<span class="public-podium-cup">' + publicPodiumTrophy + '</span>' : '') + '</div>' +
+    '<div class="public-podium-members">' + members.map(entry => {
+      const team = typeof entry.team === "string" && entry.team.trim() ? entry.team : "Torcedor";
+      const name = escapeText(entry.name || "Participante");
+      const payout = Math.max(0, Number(entry.payoutCents) || 0);
+      return '<div class="public-podium-member">' + teamCrest(team, "public-podium-crest", true) +
+        '<h3>' + name + '</h3><div class="public-podium-record"><strong>' + escapeText(Number(entry.points) || 0) +
+        ' <small>pts</small></strong><span>' + escapeText(Number(entry.exact) || 0) +
+        ' placar(es) exato(s)</span><span>' + escapeText(Number(entry.outcomeCorrect) || 0) +
+        ' resultado(s) certo(s)</span></div>' +
+        (payout > 0 ? '<div class="public-podium-prize"><span>Premiação registrada</span><strong>' +
+          formatCurrency(payout) + '</strong></div>' :
+          '<div class="public-podium-prize public-podium-no-prize"><span>Sem prêmio registrado</span></div>') +
+        '</div>';
+    }).join("") + '</div><div class="public-podium-platform" aria-hidden="true"><span>' + rank + 'º</span></div></article>').join("");
+  const detailButton = valid ? '<button type="button" class="public-podium-link" data-public-podium-detail="' +
+    podium.kind + ':' + Number(podium.id) + '">Ver classificação completa <span aria-hidden="true">→</span></button>' : "";
+  const empty = publicPodiumFailed ? "Não foi possível consultar o último pódio agora." :
+    podium === undefined ? "Consultando a classificação do último bolão…" :
+    valid ? "O último bolão encerrado ainda não possui participantes classificados." :
+    "O pódio estará disponível após o primeiro bolão com resultados oficiais.";
+  return '<section class="public-podium panel" aria-labelledby="public-podium-title">' +
+    '<header class="public-podium-header"><div><p class="eyebrow"><span>' + publicPodiumTrophy +
+    '</span> Destaque de classificação</p><h2 id="public-podium-title">Os craques do <em>último bolão</em></h2>' +
+    (subtitle ? '<p class="public-podium-period">' + subtitle + '</p>' : '') +
+    '</div>' + detailButton + '</header>' +
+    (groups.length ? '<div class="public-podium-grid" data-positions="' + groups.map(group => group.rank).join("") +
+      '">' + tiers + '</div>' : '<p class="public-podium-empty" role="status">' + empty + '</p>') +
+    '</section>';
+}
+
+async function openPublicPoolDetail(kind, id, compact, tab = "matches") {
+  try {
+    state.publicDetail = await fetchCatalogDetail(kind, id, compact);
+    state.loggedDetail = false;
+    state.publicDetailTab = tab;
+    state.publicDetailRound = getInitialPublicDetailRound(state.publicDetail);
+    renderPublicDetail();
+  } catch (error) { toast(error.message, true); }
+}
+
+function bindPublicPodium() {
+  const slot = app.querySelector("[data-public-podium-slot]");
+  if (!slot) return;
+  slot.querySelector("[data-public-podium-detail]")?.addEventListener("click", (event) => {
+    const [kind, id] = event.currentTarget.dataset.publicPodiumDetail.split(":");
+    void openPublicPoolDetail(kind, id, true, "standings");
+  });
+}
+
+function refreshPublicPodium() {
+  if (publicPodiumPending || (publicPodiumFetchedAt && Date.now() - publicPodiumFetchedAt < 60_000)) return;
+  publicPodiumPending = api("/api/public/podium").then(payload => {
+    publicPodiumData = payload.podium ?? null;
+    publicPodiumFailed = false;
+  }).catch(() => {
+    // An optional display must not break the catalog/login on a failed request.
+    publicPodiumData = null;
+    publicPodiumFailed = true;
+  }).finally(() => {
+    publicPodiumFetchedAt = Date.now();
+    publicPodiumPending = null;
+    const slot = app.querySelector("[data-public-podium-slot]");
+    if (slot && !state.user && !state.authVisible) {
+      slot.innerHTML = renderPublicPodium();
+      bindPublicPodium();
+    }
+  });
+}
+
 function renderPublicHome() {
   stopMatchClockTimer();
   const catalog = state.publicCatalog || { competitions: [], weeklyRounds: [] };
@@ -529,6 +621,7 @@ function renderPublicHome() {
       <p>Acompanhe os bolões ativos, consulte temporadas encerradas e participe das próximas disputas do FUTSCORES.</p>
       <div class="pwa-hero-actions"><button class="hero-cta" type="button" data-public-auth="register">Quero participar <span>→</span></button><button type="button" class="pwa-install-action" data-pwa-install aria-haspopup="dialog">${pwaInstallIcon} Instalar app</button></div></div>
       <div class="public-hero-stats"><div><strong>${activeCount}</strong><span>Ativos · ${escapeText(seasonView.selected === "unknown" ? "Sem ano" : seasonView.selected)}</span></div><div><strong>${finishedCount}</strong><span>Encerrados · ${escapeText(seasonView.selected === "unknown" ? "Sem ano" : seasonView.selected)}</span></div></div></section>
+      <div data-public-podium-slot>${renderPublicPodium()}</div>
       <section class="public-catalog"><div class="public-catalog-heading"><div><p class="eyebrow">Explore as disputas</p><h2>Bolões do FUTSCORES</h2><p>Escolha um campeonato ou consulte os resultados de temporadas anteriores.</p></div>
       <div class="public-catalog-controls">${renderCatalogSeasonFilter(seasonView, "public")}<div class="public-filters" role="group" aria-label="Filtrar bolões">
         <button type="button" data-public-filter="active" class="${state.publicFilter === "active" ? "active" : ""}">Ativos</button>
@@ -551,14 +644,10 @@ function renderPublicHome() {
   }));
   app.querySelectorAll("[data-public-detail]").forEach((button) => button.addEventListener("click", async () => {
     const [kind, id] = button.dataset.publicDetail.split(":");
-    try {
-      state.publicDetail = await fetchCatalogDetail(kind, id, catalog.loadedSeason !== undefined);
-      state.loggedDetail = false;
-      state.publicDetailTab = "matches";
-      state.publicDetailRound = getInitialPublicDetailRound(state.publicDetail);
-      renderPublicDetail();
-    } catch (error) { toast(error.message, true); }
+    await openPublicPoolDetail(kind, id, catalog.loadedSeason !== undefined);
   }));
+  bindPublicPodium();
+  refreshPublicPodium();
 }
 
 // A consulta de jogos (com ou sem login) começa pela próxima rodada pendente,
@@ -5823,9 +5912,13 @@ async function start() {
 }
 
 window.addEventListener("hashchange", consumePasswordResetLink);
-window.addEventListener("focus", () => { void syncUserState(); void pollSupport(); });
+window.addEventListener("focus", () => {
+  void syncUserState(); void pollSupport();
+  if (!state.user && app?.querySelector("[data-public-podium-slot]")) refreshPublicPodium();
+});
 window.addEventListener("online", () => {
   if (state.user) { void syncUserState(true); void pollSupport(true); }
+  else if (app?.querySelector("[data-public-podium-slot]")) refreshPublicPodium();
 });
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible") { syncUserState(); void pollSupport(); }

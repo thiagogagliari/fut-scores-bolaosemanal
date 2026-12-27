@@ -1,0 +1,48 @@
+FUTSCORES — Perfil do palpiteiro (player-profile-v101)
+
+Base utilizada: versão dos cards de resultados finalizados (final-cards-v100).
+Não depende da correção opcional do placar ao vivo.
+
+SUBSTITUIR NA PASTA DO PROJETO:
+  static/app.js
+  static/style.css
+  templates/index.html
+
+Os dois arquivos em tests/ são opcionais e destinam-se aos testes locais.
+Não é necessário alterar app.py, variáveis da Vercel, banco Neon ou service worker.
+
+O QUE MUDOU
+- Identidade visual do perfil: escudo cadastrado em primeiro plano e marca-d'água
+  atrás do nome, cores de todos os 70 times padrão, além de alguns nomes adicionais.
+  Para clube personalizado sem paleta cadastrada no código, utiliza fundo neutro e
+  o escudo existente, sem atribuir cores aleatórias.
+- Layout responsivo com indicadores em 4 colunas no desktop e 2 no mobile.
+- Geral, Semanal e Temporada filtram os indicadores, os prêmios registrados e as
+  rodadas disponíveis no perfil. Os prêmios não incluem valores apenas previstos.
+- Desempenho: até cinco participações recentes, em ordem de calendário quando a
+  data dos jogos está disponível. No botão "Filtrar rodada", escolha qualquer
+  rodada disponível; a opção padrão retorna às últimas cinco.
+- As barras das rodadas representam a porcentagem de acertos em resultados.
+- Nenhuma nova consulta ao banco ao trocar filtros. Mantém o mesmo acesso ao
+  histórico da API, a classificação e as regras de elegibilidade existentes.
+- Não expõe saldo, e-mail, chave Pix ou outros dados privados.
+
+PUBLICAR (PowerShell ou terminal na pasta do projeto)
+  git add static/app.js static/style.css templates/index.html
+  git commit -m "Moderniza perfil dos palpiteiros e filtros por rodada"
+  git push
+
+Se a sua branch já está conectada à Vercel, o push dispara o deploy.
+No celular, feche/reabra o PWA ou recarregue o site após a publicação.
+
+VALIDAÇÃO
+  node tests/test_player_profile_redesign.cjs
+  python -m unittest discover -s tests -p test_pwa.py
+
+Testes de indicadores, datas, filtros, prêmios pagos, partidas anuladas,
+escapamento de texto, comparação/classificação, cards finalizados e
+liquidação passaram localmente. O teste opcional de navegador está incluído:
+  node tests/test_player_profile_redesign.cjs --browser
+Requer Playwright e Chromium; configure CHROMIUM_PATH se necessário.
+O navegador deste ambiente não estava instalado, por isso o layout visual
+em telas reais ainda precisa ser conferido após o deploy.

@@ -2686,6 +2686,96 @@ def make_competition_standings(
     )
 
 
+def make_public_latest_podium(db: Any) -> dict[str, object] | None:
+    """Return only public ranking data of the most recently completed pool.
+
+    Never promote an individual round of an unfinished season, an unfinished
+    set of games, or an archived empty weekly pool. Settlement/audit time is
+    authoritative; old imported pools without a closure record use last kickoff.
+    The ordinary standings functions remain the source of ranks and tie-breaks.
+    """
+    candidate = db.execute("""
+        WITH completed AS (
+            SELECT CASE WHEN r.competition_id IS NULL THEN 'weekly' ELSE 'competition' END AS kind,
+                   COALESCE(r.competition_id, r.id) AS pool_id,
+                   MAX(julianday(m.starts_at)) AS last_kickoff
+            FROM rounds r
+            JOIN matches m ON m.round_id = r.id AND m.cancelled = FALSE
+            LEFT JOIN competitions c ON c.id = r.competition_id
+            WHERE r.status = 'finished'
+              AND (r.competition_id IS NULL OR
+                   (c.status = 'finished' AND NOT EXISTS (
+                       SELECT 1 FROM rounds pending
+                       WHERE pending.competition_id = c.id AND pending.status <> 'finished'
+                   )))
+            GROUP BY 1, 2
+            HAVING COUNT(*) = COUNT(CASE WHEN m.home_result IS NOT NULL
+                         AND m.away_result IS NOT NULL AND julianday(m.starts_at) <= julianday(?)
+                         THEN 1 END)
+        ), closures AS (
+            SELECT entity_type, entity_id, MAX(julianday(created_at)) AS closed_at
+            FROM admin_audit_log
+            WHERE (entity_type = 'competition' AND action = 'finished')
+               OR (entity_type = 'round' AND action = 'updated'
+                   AND REPLACE(details, ' ', '') LIKE ?
+                   AND REPLACE(details, ' ', '') LIKE ?)
+            GROUP BY entity_type, entity_id
+        )
+        SELECT p.kind, p.pool_id, s.round_id AS settlement_round_id
+        FROM completed p
+        LEFT JOIN pool_settlements s ON
+               (p.kind = 'weekly' AND s.competition_id IS NULL AND s.round_id = p.pool_id)
+            OR (p.kind = 'competition' AND s.competition_id = p.pool_id)
+        LEFT JOIN closures a ON a.entity_id = CAST(p.pool_id AS TEXT)
+            AND a.entity_type = CASE WHEN p.kind = 'weekly' THEN 'round' ELSE 'competition' END
+        ORDER BY COALESCE(julianday(s.settled_at), a.closed_at, p.last_kickoff) DESC,
+                 p.last_kickoff DESC, p.kind, p.pool_id DESC
+        LIMIT 1
+        """, (datetime.now(timezone.utc).isoformat(),
+              '%"statusBefore":"active"%',
+              '%"statusAfter":"finished"%')).fetchone()
+    if not candidate:
+        return None
+    kind, pool_id = candidate["kind"], int(candidate["pool_id"])
+    payout_round_id = candidate["settlement_round_id"]
+    if kind == "competition":
+        pool = db.execute(
+            f"SELECT {COMPETITION_FIELDS} FROM competitions WHERE id=?", (pool_id,)
+        ).fetchone()
+        if not pool:
+            return None
+        standings = make_competition_standings(db, pool)
+        period = pool["season"]
+        if payout_round_id is None:
+            last = db.execute("""SELECT id FROM rounds WHERE competition_id=?
+                ORDER BY competition_round_number DESC, id DESC LIMIT 1""", (pool_id,)).fetchone()
+            payout_round_id = last["id"] if last else None
+    else:
+        pool = db.execute(
+            f"SELECT {ROUND_FIELDS} FROM rounds WHERE id=?", (pool_id,)
+        ).fetchone()
+        if not pool:
+            return None
+        standings = make_round_standings(db, pool_id)
+        period = pool["date_range"]
+        payout_round_id = pool_id
+    # Never use projected/allocated prizes. Legacy registered prizes and
+    # settled wallet credits are read from the existing payment ledger.
+    payouts = {row["user_id"]: int(row["amount_cents"]) for row in db.execute(
+        "SELECT user_id, amount_cents FROM prize_payouts WHERE round_id=?", (payout_round_id,)
+    )}
+    return {
+        "kind": kind, "id": pool_id, "name": pool["name"], "period": period,
+        "standings": [
+            {"rank": int(entry["rank"]), "name": entry["name"], "team": entry["team"],
+             "points": int(entry["points"]), "exact": int(entry["exact"]),
+             "outcomeCorrect": int(entry["outcomeCorrect"]),
+             "payoutCents": payouts.get(entry["id"], 0)}
+            for entry in standings if 1 <= entry["rank"] <= 3
+        ],
+    }
+
+
 def ensure_winner_verification_codes(
     db: sqlite3.Connection,
     round_id: int,
@@ -7751,6 +7841,17 @@ class FutScoresHandler(BaseHTTPRequestHandler):
                 cached_public_put(key, detail, generation, 60 if detail["status"] == "finished" else 15)
             self._send(HTTPStatus.OK, detail)
             return
+        if path == "/api/public/podium":
+            # Independent of the catalog's year/status filters and used only
+            # on the anonymous home. Existing admin mutations invalidate it.
+            key = public_cache_key(path)
+            hit, generation = cached_public_get(key)
+            if hit is None:
+                with connect_db() as db:
+                    hit = {"podium": make_public_latest_podium(db)}
+                cached_public_put(key, hit, generation, 60)
+            self._send(HTTPStatus.OK, hit)
+            return
         if path == "/api/public/boloes":
             query = parse_qs(urlsplit(self.path).query)
             compact = query.get("compact") == ["1"]
@@ -7932,6 +8033,7 @@ class FutScoresHandler(BaseHTTPRequestHandler):
             "/static/app.js",
             "/static/futscores-logo.png",
             "/static/pool-weekly-cover.webp",
+            "/static/public-podium-stadium.webp",
             "/static/SofascoreSans-Bold.ttf",
         ):
             filename = Path(path).name

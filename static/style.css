@@ -4245,3 +4245,95 @@ a { color: inherit; text-decoration: none; }
   .player-profile-dialog .player-profile-section-heading h3 { font-size: 14px; }
   .player-profile-dialog .player-profile-filter-button { font-size: 11px; padding-inline: 9px; }
 }
+
+/* Página pública — pódio do último bolão encerrado.
+   A seção é independente do catálogo e não altera o layout da área logada. */
+.public-podium {
+  position: relative; isolation: isolate; overflow: hidden; margin-top: 22px;
+  padding: clamp(18px, 3vw, 32px); border: 1px solid #3e6256; border-radius: 18px;
+  background:
+    linear-gradient(180deg, #07141ce6 0%, #081719b8 54%, #081418e6 100%),
+    url("/static/public-podium-stadium.webp?v=1") center 53% / cover no-repeat,
+    #08171d;
+  box-shadow: 0 14px 42px #0004;
+}
+.public-podium::before {
+  position: absolute; z-index: -1; inset: 0; content: ""; pointer-events: none;
+  background: radial-gradient(ellipse at 50% 5%, #e9ad3d29, transparent 49%),
+    linear-gradient(90deg, #18bf6320, transparent 22%, transparent 78%, #1cc9801a);
+}
+.public-podium-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 15px; margin-bottom: 25px; }
+.public-podium-header > div { min-width: 0; }
+.public-podium-header .eyebrow { display: flex; align-items: center; gap: 7px; color: #89e5aa; margin: 0 0 8px; }
+.public-podium-header .eyebrow svg { display: block; width: 17px; height: 17px; }
+.public-podium-header h2 { margin: 0; color: #f4f7fb; font-size: clamp(23px, 3.1vw, 38px); line-height: 1.08; letter-spacing: -.7px; text-transform: uppercase; }
+.public-podium-header h2 em { color: #ffd77d; font-style: normal; }
+.public-podium-period { margin: 8px 0 0; color: #c3d2d9; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+.public-podium-link { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 7px; padding: 10px 13px; min-height: 40px; border: 1px solid #4b8c72; border-radius: 9px; color: #c5f5d8; background: #11291f; font-size: 12px; font-weight: 800; white-space: nowrap; }
+.public-podium-link:hover { border-color: #6feb9f; background: #163b2b; color: #fff; }
+.public-podium-link:focus-visible { outline-offset: 4px; }
+.public-podium-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.13fr) minmax(0, 1fr); align-items: end; gap: clamp(9px, 1.5vw, 19px); }
+.public-podium-grid[data-positions="1"] { grid-template-columns: minmax(0, 1fr); max-width: 520px; margin-inline: auto; }
+.public-podium-grid[data-positions="12"], .public-podium-grid[data-positions="13"] { grid-template-columns: repeat(2, minmax(0, 1fr)); max-width: 780px; margin-inline: auto; }
+.public-podium-tier {
+  --podium-accent: #f4c85f; --podium-edge: #ad7a2c; --podium-glow: #f8ba462e;
+  --podium-dark: #312612; --podium-mid: #9d7331;
+  display: flex; flex-direction: column; min-width: 0; order: 2; border: 1px solid var(--podium-edge); border-radius: 16px 16px 11px 11px; overflow: hidden;
+  background: radial-gradient(ellipse at 50% 0%, var(--podium-glow), transparent 52%), #0b1820ef;
+  box-shadow: 0 0 22px var(--podium-glow), inset 0 1px #ffffff0d;
+}
+.public-podium-gold { order: 2; border-width: 2px; box-shadow: 0 0 28px #f7c54b40, inset 0 1px #fff5d638; }
+.public-podium-silver { --podium-accent: #e0e8f1; --podium-edge: #869cab; --podium-glow: #c4e2f022; --podium-dark: #283541; --podium-mid: #8496a9; order: 1; }
+.public-podium-bronze { --podium-accent: #ffc69b; --podium-edge: #b47956; --podium-glow: #df935a28; --podium-dark: #36211b; --podium-mid: #a76743; order: 3; }
+.public-podium-tier-label { display: flex; align-items: center; justify-content: center; gap: 7px; color: var(--podium-accent); margin: 14px 9px 0; font-size: 12px; font-weight: 800; text-align: center; }
+.public-podium-medal { flex: 0 0 auto; display: grid; place-items: center; width: 32px; height: 32px; border: 1px solid var(--podium-accent); border-radius: 50%; box-shadow: inset 0 0 0 3px var(--podium-dark); background: var(--podium-mid); color: #061018; font-size: 14px; }
+.public-podium-cup { display: grid; place-items: center; color: #ffdb76; }
+.public-podium-cup svg { width: 29px; height: 29px; filter: drop-shadow(0 0 7px #ffc95c7a); }
+.public-podium-members { display: grid; gap: 1px; min-width: 0; }
+.public-podium-member { display: flex; flex-direction: column; align-items: center; text-align: center; min-width: 0; padding: 10px 13px 16px; }
+.public-podium-member + .public-podium-member { border-top: 1px solid var(--podium-edge); }
+.public-podium-member .public-podium-crest { width: 72px; height: 80px; margin: 2px 0 7px; filter: drop-shadow(0 5px 8px #0008) drop-shadow(0 0 8px var(--podium-glow)); }
+.public-podium-gold .public-podium-crest { width: 96px; height: 104px; }
+.public-podium-member .public-podium-crest .team-logo { inset: 0; width: 100%; height: 100%; }
+.public-podium-member h3 { font-size: clamp(15px, 1.8vw, 21px); line-height: 1.22; color: #f6f8fb; margin: 3px 0 9px; overflow-wrap: anywhere; }
+.public-podium-gold .public-podium-member h3 { font-size: clamp(18px, 2.1vw, 25px); }
+.public-podium-record { display: grid; gap: 4px; justify-items: center; color: #becdd6; font-size: 11px; line-height: 1.3; }
+.public-podium-record > strong { color: var(--podium-accent); font-size: clamp(23px, 3vw, 32px); line-height: 1; font-variant-numeric: tabular-nums; }
+.public-podium-record > strong small { font-size: 12px; color: var(--podium-accent); }
+.public-podium-prize { min-width: 0; width: 100%; display: flex; flex-wrap: wrap; justify-content: center; align-items: baseline; gap: 4px 9px; padding: 9px 7px; margin-top: 14px; border: 1px solid var(--podium-edge); border-radius: 8px; background: #050d13a8; color: #d2dce2; font-size: 11px; }
+.public-podium-prize strong { font-size: clamp(16px, 1.9vw, 23px); color: var(--podium-accent); max-width: 100%; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.public-podium-no-prize { border-color: #344953; color: #aebdc7; }
+.public-podium-platform { display: grid; place-items: center; min-height: 55px; padding: 4px 5px; border-top: 2px solid var(--podium-accent); background: linear-gradient(108deg, var(--podium-dark), var(--podium-mid) 48%, var(--podium-dark) 97%); box-shadow: inset 0 -5px #03080d42; }
+.public-podium-platform span { color: var(--podium-accent); text-shadow: 0 2px 4px #0008; font-size: 34px; font-weight: 900; line-height: 1; }
+.public-podium-gold .public-podium-platform { min-height: 72px; }
+.public-podium-gold .public-podium-platform span { font-size: 45px; }
+.public-podium-empty { margin: 0; padding: 25px 12px; text-align: center; color: #c3d2da; border: 1px dashed #3c5a5b; border-radius: 11px; background: #0c1a20ba; font-size: 13px; line-height: 1.5; }
+@media (max-width: 760px) {
+  .public-podium { margin-top: 16px; padding: 16px 12px; border-radius: 15px; }
+  .public-podium-header { flex-direction: column; gap: 12px; margin-bottom: 16px; }
+  .public-podium-header h2 { font-size: clamp(21px, 5.7vw, 28px); }
+  .public-podium-period { font-size: 12px; }
+  .public-podium-link { width: 100%; justify-content: center; min-height: 43px; }
+  .public-podium-grid, .public-podium-grid[data-positions="12"], .public-podium-grid[data-positions="13"] { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .public-podium-gold { grid-column: 1 / -1; order: 0; }
+  .public-podium-grid[data-positions="12"] .public-podium-silver, .public-podium-grid[data-positions="13"] .public-podium-bronze { grid-column: 1 / -1; }
+  .public-podium-tier { border-radius: 12px 12px 9px 9px; }
+  .public-podium-member { padding: 8px 8px 12px; }
+  .public-podium-member h3 { font-size: 15px; }
+  .public-podium-gold .public-podium-member h3 { font-size: 21px; }
+  .public-podium-member .public-podium-crest { width: 55px; height: 61px; }
+  .public-podium-gold .public-podium-crest { width: 79px; height: 88px; }
+  .public-podium-tier-label { font-size: 10px; gap: 5px; margin: 10px 5px 0; }
+  .public-podium-medal { width: 27px; height: 27px; font-size: 12px; }
+  .public-podium-record { font-size: 10px; }
+  .public-podium-prize { padding: 7px 5px; font-size: 10px; }
+  .public-podium-prize strong { font-size: 16px; }
+  .public-podium-platform { min-height: 43px; }
+  .public-podium-platform span { font-size: 29px; }
+  .public-podium-gold .public-podium-platform { min-height: 52px; }
+  .public-podium-gold .public-podium-platform span { font-size: 34px; }
+}
+@media (max-width: 360px) {
+  .public-podium-grid, .public-podium-grid[data-positions="12"], .public-podium-grid[data-positions="13"] { grid-template-columns: minmax(0, 1fr); }
+  .public-podium-member .public-podium-crest { width: 63px; height: 70px; }
+}

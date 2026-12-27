@@ -1,0 +1,60 @@
+FUTSCORES — Pódio público do último bolão (public-podium-v102)
+
+Base utilizada: perfil responsivo dos palpiteiros, com a liquidação automática
+segura. Não inclui a correção opcional do placar ao vivo que não foi instalada.
+
+SUBSTITUIR / ADICIONAR NA PASTA DO PROJETO:
+  app.py
+  static/app.js
+  static/style.css
+  static/public-podium-stadium.webp (novo arquivo de imagem)
+  templates/index.html
+
+Os arquivos em tests/ são opcionais e destinam-se aos testes locais.
+Não é necessário alterar o Neon, variáveis da Vercel nem service worker.
+
+COMPORTAMENTO
+- Pódio público abaixo da apresentação inicial, antes do catálogo de bolões.
+- Ouro, prata e bronze com escudos cadastrados, nomes, pontos, placares exatos,
+  acertos de resultados e valores de premiação registrados no sistema.
+- O destaque considera o último bolão efetivamente encerrado com resultados
+  oficiais, seja semanal ou de temporada, sem depender do filtro de ano.
+- Uma rodada de temporada em andamento não substitui o campeão da temporada.
+- Usa a data de liquidação ou encerramento registrada; quando não houver
+  registro histórico, utiliza a data do último jogo do bolão.
+- Empates nas posições são respeitados; não inventa vencedores nem prêmios.
+- O botão abre a classificação pública completa daquele bolão.
+- No celular o campeão aparece primeiro e os demais logo abaixo; no PC, o
+  campeão fica ao centro. Mantém a fonte e a identidade visual do site.
+- Consulta de leitura com cache de 60 segundos por camada, atualizada ao
+  acessar novamente a página ou retornar ao foco após esse intervalo.
+  Não usa API-Football, não consulta continuamente e não altera carteiras.
+- Nenhum saldo, e-mail ou Pix é disponibilizado pela nova API pública.
+
+PUBLICAR (PowerShell ou terminal na pasta do projeto)
+  git add app.py static/app.js static/style.css static/public-podium-stadium.webp templates/index.html
+  git commit -m "Adiciona podio publico do ultimo bolao encerrado"
+  git push
+
+Se sua branch estiver conectada à Vercel, o push dispara o deploy normalmente.
+Após o deploy, recarregue o site sem login e confira a classificação e o pódio
+no PC e no celular.
+
+VALIDAÇÃO
+  python -m unittest discover -s tests -p test_public_podium.py
+  node tests/test_public_podium_frontend.cjs
+  python -m unittest discover -s tests -p test_pool_settlement.py
+  python -m unittest discover -s tests -p test_pwa.py
+
+Os testes específicos passaram. Na suíte Python completa, 104 de 114 testes
+passaram; as 10 falhas restantes foram reproduzidas também com o app.py original
+(3 relacionadas aos testes da correção opcional do placar ao vivo e 7 a push
+no ambiente sem as dependências necessárias). Não foram feitas alterações
+nessas funcionalidades.
+
+Teste visual opcional com Playwright e Chromium:
+  node tests/test_public_podium_frontend.cjs --browser
+Configure CHROMIUM_PATH se necessário. O Chromium executável não estava
+disponível no ambiente, por isso a verificação visual em navegador real
+permanece pendente. Os testes de banco foram locais, sem acesso ao Neon de
+produção. Não foi realizado deploy.
